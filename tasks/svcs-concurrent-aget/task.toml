@@ -1,0 +1,40 @@
+version = "1.0"
+
+# The verifier gets the final working tree and nothing else from the agent's
+# container. It computes the patch itself and applies it to a pristine base.
+artifacts = [
+    { source = "/app/svcs", exclude = [".git", "__pycache__", ".mypy_cache", ".ruff_cache", ".pytest_cache", ".coverage*"] },
+]
+
+[metadata]
+author_name = "Dhruv Savot"
+difficulty_explanation = "Sharing in-flight creations is easy to get right for the happy path. The requirements interact: whoever creates a service may be cancelled while others depend on it, nested acquisitions can form wait cycles across tasks, and the creation has to stay in the caller's task without requiring an event loop."
+category = "software-engineering"
+tags = ["python", "asyncio", "concurrency", "cancellation", "deadlock"]
+repository = "https://github.com/hynek/svcs"
+base_commit = "39bafc76243668cbcc1e484ab06ab067268cdefb"
+repository_license = "MIT"
+
+[environment]
+build_timeout_sec = 900.0
+cpus = 2
+memory_mb = 4096
+storage_mb = 10240
+
+# Only model APIs. There is nothing to look up or install.
+[agent]
+timeout_sec = 3600.0
+network_mode = "allowlist"
+allowed_hosts = ["api.anthropic.com", "api.openai.com", "generativelanguage.googleapis.com", "api.x.ai"]
+
+[verifier]
+timeout_sec = 1800.0
+environment_mode = "separate"
+network_mode = "no-network"
+
+# Built from tests/Dockerfile.
+[verifier.environment]
+build_timeout_sec = 900.0
+cpus = 2
+memory_mb = 4096
+storage_mb = 10240

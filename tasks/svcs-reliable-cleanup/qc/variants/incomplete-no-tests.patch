@@ -1,0 +1,289 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index fd6b7d2..a523253 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -22,6 +22,19 @@ You can find our backwards-compatibility policy [here](https://github.com/hynek/
+   [#195](https://github.com/hynek/svcs/pull/195)
+ 
+ 
++### Fixed
++
++- Services are now always cleaned up before the services that they acquired while they were created.
++  Previously, the order was wrong for generators and context managers that acquired services while being entered.
++
++- Context managers whose `__enter__()` or `__aenter__()` failed aren't exited anymore.
++
++- `svcs.Container.close()`, `svcs.Container.aclose()`, `svcs.Registry.close()`, and `svcs.Registry.aclose()` now always run all cleanups, even if one of them is interrupted; for example by a cancellation or a `KeyboardInterrupt`.
++  The interruption is raised once all cleanups have run.
++
++- Services that are acquired by another service's cleanup are now cleaned up too.
++
++
+ ## [26.2.0](https://github.com/hynek/svcs/compare/26.1.0...26.2.0) - 2026-08-24
+ 
+ ### Removed
+diff --git a/docs/core-concepts.md b/docs/core-concepts.md
+index 5421462..473a31a 100644
+--- a/docs/core-concepts.md
++++ b/docs/core-concepts.md
+@@ -193,7 +193,11 @@ You can also use containers as (async) context managers that (a)close automatica
+ Cleaned up!
+ ```
+ 
++Services are cleaned up in reverse order of their creation.
++Therefore, services that a factory acquires to create its own service are still usable in its cleanup.
++
+ Failing cleanups are logged at warning level but otherwise ignored.
++If a cleanup is interrupted by something that isn't an error -- like the cancellation of the current task or a {class}`KeyboardInterrupt` -- the remaining cleanups are run before the interruption is raised.
+ 
+ ::: {important}
+ The key idea is that your business code doesn't have to care about cleaning up services it has acquired.
+diff --git a/src/svcs/_core.py b/src/svcs/_core.py
+index f1626df..0f87727 100644
+--- a/src/svcs/_core.py
++++ b/src/svcs/_core.py
+@@ -462,8 +462,15 @@ class Registry:
+         Async callbacks are *not* awaited and a warning is raised
+ 
+         Errors are logged at warning level, but otherwise ignored.
++
++        .. versionchanged:: 26.3.0
++           If a callback is interrupted -- for example by a
++           :exc:`KeyboardInterrupt` -- the remaining callbacks are run before
++           the interruption is raised.
+         """
+-        for rs, oc in reversed(self._on_close):
++        interruption: BaseException | None = None
++        while self._on_close:
++            rs, oc = self._on_close.pop()
+             if iscoroutinefunction(oc) or isawaitable(oc):
+                 warnings.warn(
+                     f"Skipped async cleanup for {rs.name!r}. "
+@@ -485,9 +492,13 @@ class Registry:
+                     exc_info=True,
+                     extra={"svcs_service_name": rs.name},
+                 )
++            except BaseException as e:  # noqa: BLE001
++                interruption = e
+ 
+         self._services.clear()
+-        self._on_close.clear()
++
++        if interruption is not None:
++            raise interruption
+ 
+     async def aclose(self) -> None:
+         """
+@@ -497,11 +508,18 @@ class Registry:
+ 
+         Also works with synchronous services, so in an async application, just
+         use this.
++
++        .. versionchanged:: 26.3.0
++           If a callback is interrupted -- for example because the current task
++           is cancelled -- the remaining callbacks are run before the
++           interruption is raised.
+         """
+-        for rs, oc in reversed(self._on_close):
++        interruption: BaseException | None = None
++        while self._on_close:
++            rs, oc = self._on_close.pop()
+             try:
+                 if iscoroutinefunction(oc):
+-                    oc = oc()  # noqa: PLW2901
++                    oc = oc()
+ 
+                 if isawaitable(oc):
+                     log.debug("async closing %r", rs.name)
+@@ -511,16 +529,23 @@ class Registry:
+                     log.debug("closing %r", rs.name)
+                     oc()
+                     log.debug("closed %r", rs.name)
+-            except Exception:  # noqa: PERF203
++            except Exception:
+                 log.warning(
+                     "Registry's on_registry_close callback failed for %r.",
+                     rs.name,
+                     exc_info=True,
+                     extra={"svcs_service_name": rs.name},
+                 )
++            except GeneratorExit:
++                # We're being thrown away and can't await anything anymore.
++                raise
++            except BaseException as e:  # noqa: BLE001
++                interruption = e
+ 
+         self._services.clear()
+-        self._on_close.clear()
++
++        if interruption is not None:
++            raise interruption
+ 
+ 
+ def _robust_signature(factory: Callable) -> inspect.Signature | None:
+@@ -678,8 +703,19 @@ class Container:
+         Hint:
+             The Container can be used again after this. Closing it is an
+             idempotent way to reset it.
++
++        .. versionchanged:: 26.3.0
++           If a cleanup is interrupted -- for example by a
++           :exc:`KeyboardInterrupt` -- the remaining cleanups are run before
++           the interruption is raised.
++
++        .. versionchanged:: 26.3.0
++           Services that are acquired by cleanups are cleaned up, too.
+         """
+-        for rs, cm in reversed(self._on_close):
++        interruption: BaseException | None = None
++        # Cleanups may acquire further services, so the list can grow.
++        while self._on_close:
++            rs, cm = self._on_close.pop()
+             try:
+                 if isinstance(cm, AbstractAsyncContextManager):
+                     warnings.warn(
+@@ -698,12 +734,19 @@ class Container:
+                     exc_info=True,
+                     extra={"svcs_service_name": rs.name},
+                 )
++            except BaseException as e:  # noqa: BLE001
++                interruption = e
+ 
+         if self._lazy_local_registry is not None:
+-            self._lazy_local_registry.close()
+-        self._on_close.clear()
++            try:
++                self._lazy_local_registry.close()
++            except BaseException as e:  # noqa: BLE001
++                interruption = e
+         self._instantiated.clear()
+ 
++        if interruption is not None:
++            raise interruption
++
+     async def aclose(
+         self,
+         exc_type: type[BaseException] | None = None,
+@@ -721,27 +764,48 @@ class Container:
+         Hint:
+             The container can be used again after this. Closing it is an
+             idempotent way to reset it.
++
++        .. versionchanged:: 26.3.0
++           If a cleanup is interrupted -- for example because the current task
++           is cancelled -- the remaining cleanups are run before the
++           interruption is raised.
++
++        .. versionchanged:: 26.3.0
++           Services that are acquired by cleanups are cleaned up, too.
+         """
+-        for rs, cm in reversed(self._on_close):
++        interruption: BaseException | None = None
++        # Cleanups may acquire further services, so the list can grow.
++        while self._on_close:
++            rs, cm = self._on_close.pop()
+             try:
+                 if isinstance(cm, AbstractContextManager):
+                     rs.close(cm, exc_type, exc_val, exc_tb)
+                 else:
+                     await rs.aclose(cm, exc_type, exc_val, exc_tb)
+ 
+-            except Exception:  # noqa: PERF203
++            except Exception:
+                 log.warning(
+                     "Container clean up failed for %r.",
+                     rs.name,
+                     exc_info=True,
+                     extra={"svcs_service_name": rs.name},
+                 )
++            except GeneratorExit:
++                # We're being thrown away and can't await anything anymore.
++                raise
++            except BaseException as e:  # noqa: BLE001
++                interruption = e
+ 
+         if self._lazy_local_registry is not None:
+-            await self._lazy_local_registry.aclose()
+-        self._on_close.clear()
++            try:
++                await self._lazy_local_registry.aclose()
++            except BaseException as e:  # noqa: BLE001
++                interruption = e
+         self._instantiated.clear()
+ 
++        if interruption is not None:
++            raise interruption
++
+     def get_pings(self) -> list[ServicePing]:
+         """
+         Return all services that have defined a *ping* and bind them to this
+@@ -830,6 +894,31 @@ class Container:
+         svc = rs.factory(self) if rs.takes_container else rs.factory()
+         return False, svc, rs
+ 
++    def _enter(
++        self, rs: RegisteredService, cm: AbstractContextManager
++    ) -> object:
++        """
++        Enter *cm* and schedule its cleanup.
++        """
++        svc = cm.__enter__()
++        # Don't schedule before it's been entered: if entering fails, there's
++        # nothing to exit. And if it acquires other services while entering,
++        # they have to be cleaned up after -- therefore scheduled before -- it.
++        self._on_close.append((rs, cm))
++
++        return svc
++
++    async def _aenter(
++        self, rs: RegisteredService, cm: AbstractAsyncContextManager
++    ) -> object:
++        """
++        Same as :meth:`_enter`, but for async context managers.
++        """
++        svc = await cm.__aenter__()
++        self._on_close.append((rs, cm))
++
++        return svc
++
+     def register_local_factory(
+         self,
+         svc_type: _ServiceType,
+@@ -1032,8 +1121,7 @@ class Container:
+                 raise TypeError(msg)
+ 
+             if rs.enter and isinstance(svc, AbstractContextManager):
+-                self._on_close.append((rs, svc))
+-                svc = svc.__enter__()
++                svc = self._enter(rs, svc)
+ 
+             self._instantiated[svc_type] = (svc, rs)
+ 
+@@ -1170,11 +1258,9 @@ class Container:
+                 continue
+ 
+             if rs.enter and isinstance(svc, AbstractAsyncContextManager):
+-                self._on_close.append((rs, svc))
+-                svc = await svc.__aenter__()
++                svc = await self._aenter(rs, svc)
+             elif rs.enter and isinstance(svc, AbstractContextManager):
+-                self._on_close.append((rs, svc))
+-                svc = svc.__enter__()
++                svc = self._enter(rs, svc)
+             # _lookup() doesn't handle async factories, so we have to live with
+             # some repetition.
+             elif isawaitable(svc):
+@@ -1185,11 +1271,9 @@ class Container:
+                 # Factory returned a contextmanager.
+                 match svc:
+                     case AbstractAsyncContextManager() if rs.enter:
+-                        self._on_close.append((rs, svc))
+-                        svc = await svc.__aenter__()
++                        svc = await self._aenter(rs, svc)
+                     case AbstractContextManager() if rs.enter:
+-                        self._on_close.append((rs, svc))
+-                        svc = svc.__enter__()
++                        svc = self._enter(rs, svc)
+ 
+             self._instantiated[svc_type] = (svc, rs)
+ 

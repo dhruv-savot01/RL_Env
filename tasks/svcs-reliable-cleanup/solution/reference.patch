@@ -1,0 +1,647 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index fd6b7d2..a523253 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -22,6 +22,19 @@ You can find our backwards-compatibility policy [here](https://github.com/hynek/
+   [#195](https://github.com/hynek/svcs/pull/195)
+ 
+ 
++### Fixed
++
++- Services are now always cleaned up before the services that they acquired while they were created.
++  Previously, the order was wrong for generators and context managers that acquired services while being entered.
++
++- Context managers whose `__enter__()` or `__aenter__()` failed aren't exited anymore.
++
++- `svcs.Container.close()`, `svcs.Container.aclose()`, `svcs.Registry.close()`, and `svcs.Registry.aclose()` now always run all cleanups, even if one of them is interrupted; for example by a cancellation or a `KeyboardInterrupt`.
++  The interruption is raised once all cleanups have run.
++
++- Services that are acquired by another service's cleanup are now cleaned up too.
++
++
+ ## [26.2.0](https://github.com/hynek/svcs/compare/26.1.0...26.2.0) - 2026-08-24
+ 
+ ### Removed
+diff --git a/docs/core-concepts.md b/docs/core-concepts.md
+index 5421462..473a31a 100644
+--- a/docs/core-concepts.md
++++ b/docs/core-concepts.md
+@@ -193,7 +193,11 @@ You can also use containers as (async) context managers that (a)close automatica
+ Cleaned up!
+ ```
+ 
++Services are cleaned up in reverse order of their creation.
++Therefore, services that a factory acquires to create its own service are still usable in its cleanup.
++
+ Failing cleanups are logged at warning level but otherwise ignored.
++If a cleanup is interrupted by something that isn't an error -- like the cancellation of the current task or a {class}`KeyboardInterrupt` -- the remaining cleanups are run before the interruption is raised.
+ 
+ ::: {important}
+ The key idea is that your business code doesn't have to care about cleaning up services it has acquired.
+diff --git a/src/svcs/_core.py b/src/svcs/_core.py
+index f1626df..0f87727 100644
+--- a/src/svcs/_core.py
++++ b/src/svcs/_core.py
+@@ -462,8 +462,15 @@ class Registry:
+         Async callbacks are *not* awaited and a warning is raised
+ 
+         Errors are logged at warning level, but otherwise ignored.
++
++        .. versionchanged:: 26.3.0
++           If a callback is interrupted -- for example by a
++           :exc:`KeyboardInterrupt` -- the remaining callbacks are run before
++           the interruption is raised.
+         """
+-        for rs, oc in reversed(self._on_close):
++        interruption: BaseException | None = None
++        while self._on_close:
++            rs, oc = self._on_close.pop()
+             if iscoroutinefunction(oc) or isawaitable(oc):
+                 warnings.warn(
+                     f"Skipped async cleanup for {rs.name!r}. "
+@@ -485,9 +492,13 @@ class Registry:
+                     exc_info=True,
+                     extra={"svcs_service_name": rs.name},
+                 )
++            except BaseException as e:  # noqa: BLE001
++                interruption = e
+ 
+         self._services.clear()
+-        self._on_close.clear()
++
++        if interruption is not None:
++            raise interruption
+ 
+     async def aclose(self) -> None:
+         """
+@@ -497,11 +508,18 @@ class Registry:
+ 
+         Also works with synchronous services, so in an async application, just
+         use this.
++
++        .. versionchanged:: 26.3.0
++           If a callback is interrupted -- for example because the current task
++           is cancelled -- the remaining callbacks are run before the
++           interruption is raised.
+         """
+-        for rs, oc in reversed(self._on_close):
++        interruption: BaseException | None = None
++        while self._on_close:
++            rs, oc = self._on_close.pop()
+             try:
+                 if iscoroutinefunction(oc):
+-                    oc = oc()  # noqa: PLW2901
++                    oc = oc()
+ 
+                 if isawaitable(oc):
+                     log.debug("async closing %r", rs.name)
+@@ -511,16 +529,23 @@ class Registry:
+                     log.debug("closing %r", rs.name)
+                     oc()
+                     log.debug("closed %r", rs.name)
+-            except Exception:  # noqa: PERF203
++            except Exception:
+                 log.warning(
+                     "Registry's on_registry_close callback failed for %r.",
+                     rs.name,
+                     exc_info=True,
+                     extra={"svcs_service_name": rs.name},
+                 )
++            except GeneratorExit:
++                # We're being thrown away and can't await anything anymore.
++                raise
++            except BaseException as e:  # noqa: BLE001
++                interruption = e
+ 
+         self._services.clear()
+-        self._on_close.clear()
++
++        if interruption is not None:
++            raise interruption
+ 
+ 
+ def _robust_signature(factory: Callable) -> inspect.Signature | None:
+@@ -678,8 +703,19 @@ class Container:
+         Hint:
+             The Container can be used again after this. Closing it is an
+             idempotent way to reset it.
++
++        .. versionchanged:: 26.3.0
++           If a cleanup is interrupted -- for example by a
++           :exc:`KeyboardInterrupt` -- the remaining cleanups are run before
++           the interruption is raised.
++
++        .. versionchanged:: 26.3.0
++           Services that are acquired by cleanups are cleaned up, too.
+         """
+-        for rs, cm in reversed(self._on_close):
++        interruption: BaseException | None = None
++        # Cleanups may acquire further services, so the list can grow.
++        while self._on_close:
++            rs, cm = self._on_close.pop()
+             try:
+                 if isinstance(cm, AbstractAsyncContextManager):
+                     warnings.warn(
+@@ -698,12 +734,19 @@ class Container:
+                     exc_info=True,
+                     extra={"svcs_service_name": rs.name},
+                 )
++            except BaseException as e:  # noqa: BLE001
++                interruption = e
+ 
+         if self._lazy_local_registry is not None:
+-            self._lazy_local_registry.close()
+-        self._on_close.clear()
++            try:
++                self._lazy_local_registry.close()
++            except BaseException as e:  # noqa: BLE001
++                interruption = e
+         self._instantiated.clear()
+ 
++        if interruption is not None:
++            raise interruption
++
+     async def aclose(
+         self,
+         exc_type: type[BaseException] | None = None,
+@@ -721,27 +764,48 @@ class Container:
+         Hint:
+             The container can be used again after this. Closing it is an
+             idempotent way to reset it.
++
++        .. versionchanged:: 26.3.0
++           If a cleanup is interrupted -- for example because the current task
++           is cancelled -- the remaining cleanups are run before the
++           interruption is raised.
++
++        .. versionchanged:: 26.3.0
++           Services that are acquired by cleanups are cleaned up, too.
+         """
+-        for rs, cm in reversed(self._on_close):
++        interruption: BaseException | None = None
++        # Cleanups may acquire further services, so the list can grow.
++        while self._on_close:
++            rs, cm = self._on_close.pop()
+             try:
+                 if isinstance(cm, AbstractContextManager):
+                     rs.close(cm, exc_type, exc_val, exc_tb)
+                 else:
+                     await rs.aclose(cm, exc_type, exc_val, exc_tb)
+ 
+-            except Exception:  # noqa: PERF203
++            except Exception:
+                 log.warning(
+                     "Container clean up failed for %r.",
+                     rs.name,
+                     exc_info=True,
+                     extra={"svcs_service_name": rs.name},
+                 )
++            except GeneratorExit:
++                # We're being thrown away and can't await anything anymore.
++                raise
++            except BaseException as e:  # noqa: BLE001
++                interruption = e
+ 
+         if self._lazy_local_registry is not None:
+-            await self._lazy_local_registry.aclose()
+-        self._on_close.clear()
++            try:
++                await self._lazy_local_registry.aclose()
++            except BaseException as e:  # noqa: BLE001
++                interruption = e
+         self._instantiated.clear()
+ 
++        if interruption is not None:
++            raise interruption
++
+     def get_pings(self) -> list[ServicePing]:
+         """
+         Return all services that have defined a *ping* and bind them to this
+@@ -830,6 +894,31 @@ class Container:
+         svc = rs.factory(self) if rs.takes_container else rs.factory()
+         return False, svc, rs
+ 
++    def _enter(
++        self, rs: RegisteredService, cm: AbstractContextManager
++    ) -> object:
++        """
++        Enter *cm* and schedule its cleanup.
++        """
++        svc = cm.__enter__()
++        # Don't schedule before it's been entered: if entering fails, there's
++        # nothing to exit. And if it acquires other services while entering,
++        # they have to be cleaned up after -- therefore scheduled before -- it.
++        self._on_close.append((rs, cm))
++
++        return svc
++
++    async def _aenter(
++        self, rs: RegisteredService, cm: AbstractAsyncContextManager
++    ) -> object:
++        """
++        Same as :meth:`_enter`, but for async context managers.
++        """
++        svc = await cm.__aenter__()
++        self._on_close.append((rs, cm))
++
++        return svc
++
+     def register_local_factory(
+         self,
+         svc_type: _ServiceType,
+@@ -1032,8 +1121,7 @@ class Container:
+                 raise TypeError(msg)
+ 
+             if rs.enter and isinstance(svc, AbstractContextManager):
+-                self._on_close.append((rs, svc))
+-                svc = svc.__enter__()
++                svc = self._enter(rs, svc)
+ 
+             self._instantiated[svc_type] = (svc, rs)
+ 
+@@ -1170,11 +1258,9 @@ class Container:
+                 continue
+ 
+             if rs.enter and isinstance(svc, AbstractAsyncContextManager):
+-                self._on_close.append((rs, svc))
+-                svc = await svc.__aenter__()
++                svc = await self._aenter(rs, svc)
+             elif rs.enter and isinstance(svc, AbstractContextManager):
+-                self._on_close.append((rs, svc))
+-                svc = svc.__enter__()
++                svc = self._enter(rs, svc)
+             # _lookup() doesn't handle async factories, so we have to live with
+             # some repetition.
+             elif isawaitable(svc):
+@@ -1185,11 +1271,9 @@ class Container:
+                 # Factory returned a contextmanager.
+                 match svc:
+                     case AbstractAsyncContextManager() if rs.enter:
+-                        self._on_close.append((rs, svc))
+-                        svc = await svc.__aenter__()
++                        svc = await self._aenter(rs, svc)
+                     case AbstractContextManager() if rs.enter:
+-                        self._on_close.append((rs, svc))
+-                        svc = svc.__enter__()
++                        svc = self._enter(rs, svc)
+ 
+             self._instantiated[svc_type] = (svc, rs)
+ 
+diff --git a/tests/test_cleanup.py b/tests/test_cleanup.py
+new file mode 100644
+index 0000000..6f8bec8
+--- /dev/null
++++ b/tests/test_cleanup.py
+@@ -0,0 +1,352 @@
++# SPDX-FileCopyrightText: 2023 Hynek Schlawack <hs@ox.cx>
++#
++# SPDX-License-Identifier: MIT
++
++import asyncio
++
++from contextlib import asynccontextmanager, contextmanager
++
++import pytest
++
++from .ifaces import AnotherService, Service
++
++
++@pytest.fixture(name="closed")
++def _closed():
++    """
++    Names of the services in the order they have been cleaned up.
++    """
++    return []
++
++
++@pytest.fixture(name="interruption", params=[KeyboardInterrupt, SystemExit])
++def _interruption(request):
++    """
++    Exceptions that aren't errors.
++    """
++    return request.param
++
++
++class TestOrder:
++    def test_sync(self, registry, container, closed):
++        """
++        Services outlive the generators and context managers that acquired them
++        while being entered.
++        """
++
++        def dependency():
++            yield Service()
++            closed.append("dependency")
++
++        def dependent(svcs_container):
++            yield svcs_container.get(Service)
++            closed.append("dependent")
++
++        registry.register_factory(Service, dependency)
++        registry.register_factory(AnotherService, dependent)
++
++        container.get(AnotherService)
++        container.close()
++
++        assert ["dependent", "dependency"] == closed
++
++    @pytest.mark.asyncio
++    @pytest.mark.parametrize("cm", [contextmanager, asynccontextmanager])
++    @pytest.mark.parametrize("is_coroutine", [True, False])
++    async def test_async(self, registry, container, closed, cm, is_coroutine):
++        """
++        Same for aget(), no matter how the context manager is created.
++        """
++
++        def dependency():
++            yield Service()
++            closed.append("dependency")
++
++        if cm is contextmanager:
++
++            @cm
++            def dependent(svcs_container):
++                yield svcs_container.get(Service)
++                closed.append("dependent")
++
++        else:
++
++            @cm
++            async def dependent(svcs_container):
++                yield await svcs_container.aget(Service)
++                closed.append("dependent")
++
++        async def coroutine(svcs_container):
++            return dependent(svcs_container)
++
++        registry.register_factory(Service, dependency)
++        registry.register_factory(
++            AnotherService, coroutine if is_coroutine else dependent
++        )
++
++        await container.aget(AnotherService)
++        await container.aclose()
++
++        assert ["dependent", "dependency"] == closed
++
++
++class FailingCM:
++    """
++    Can't be entered and must not be exited.
++    """
++
++    def __enter__(self):
++        raise ValueError
++
++    def __exit__(self, *_):
++        pytest.fail("exited")
++
++    async def __aenter__(self):
++        raise ValueError
++
++    async def __aexit__(self, *_):
++        pytest.fail("exited")
++
++
++@pytest.mark.asyncio
++async def test_failed_enter(registry, container):
++    """
++    Context managers that failed to enter are not exited.
++    """
++    registry.register_factory(Service, FailingCM)
++
++    with pytest.raises(ValueError):
++        await container.aget(Service)
++
++    assert "<Container(instantiated=0, cleanups=0)>" == repr(container)
++
++
++class TestLateAcquisition:
++    @pytest.mark.asyncio
++    @pytest.mark.parametrize("is_async", [True, False])
++    async def test_cleaned_up(self, registry, container, closed, is_async):
++        """
++        Services that are acquired by a cleanup are cleaned up, too.
++        """
++
++        def late():
++            yield AnotherService()
++            closed.append("late")
++
++        def factory(svcs_container):
++            yield Service()
++            svcs_container.get(AnotherService)
++            closed.append("service")
++
++        registry.register_factory(Service, factory)
++        registry.register_factory(AnotherService, late)
++        container.get(Service)
++
++        if is_async:
++            await container.aclose()
++        else:
++            container.close()
++
++        assert ["service", "late"] == closed
++
++
++class TestInterruptions:
++    def test_container_close(self, container, closed, interruption):
++        """
++        All cleanups run before the interruption is raised.
++        """
++
++        def first():
++            yield Service()
++            closed.append("first")
++
++        def interrupted():
++            yield AnotherService()
++            raise interruption
++
++        container.register_local_factory(
++            Service, first, on_registry_close=lambda: closed.append("registry")
++        )
++        container.register_local_factory(AnotherService, interrupted)
++        container.get(Service, AnotherService)
++
++        with pytest.raises(interruption):
++            container.close()
++
++        assert ["first", "registry"] == closed
++        assert "<Container(instantiated=0, cleanups=0)>" == repr(container)
++
++        container.close()
++
++        assert ["first", "registry"] == closed
++
++    def test_local_registry_close(self, container, interruption):
++        """
++        Containers are reset if a local on_registry_close is interrupted.
++        """
++
++        def interrupted():
++            raise interruption
++
++        container.register_local_value(int, 42, on_registry_close=interrupted)
++        container.get(int)
++
++        with pytest.raises(interruption):
++            container.close()
++
++        assert int not in container
++
++    @pytest.mark.asyncio
++    async def test_container_aclose_cancelled(self, container, closed):
++        """
++        All cleanups run before aclose() is cancelled.
++        """
++        started = asyncio.Event()
++
++        async def first():
++            yield Service()
++            await asyncio.sleep(0)
++            closed.append("first")
++
++        async def interrupted():
++            yield AnotherService()
++            started.set()
++            await asyncio.Event().wait()
++
++        container.register_local_factory(
++            Service, first, on_registry_close=lambda: closed.append("registry")
++        )
++        container.register_local_factory(AnotherService, interrupted)
++        await container.aget(Service, AnotherService)
++
++        task = asyncio.create_task(container.aclose())
++        await started.wait()
++        task.cancel()
++
++        with pytest.raises(asyncio.CancelledError):
++            await task
++
++        assert ["first", "registry"] == closed
++        assert "<Container(instantiated=0, cleanups=0)>" == repr(container)
++
++    @pytest.mark.asyncio
++    async def test_local_registry_aclose_cancelled(self, container):
++        """
++        Containers are reset if an async local on_registry_close is cancelled.
++        """
++
++        async def interrupted():
++            raise asyncio.CancelledError
++
++        container.register_local_value(int, 42, on_registry_close=interrupted)
++        container.get(int)
++
++        with pytest.raises(asyncio.CancelledError):
++            await container.aclose()
++
++        assert int not in container
++
++    def test_registry_close(self, registry, closed, interruption):
++        """
++        All callbacks run before the interruption is raised.
++        """
++
++        def interrupted():
++            raise interruption
++
++        registry.register_value(
++            int, 1, on_registry_close=lambda: closed.append("first")
++        )
++        registry.register_value(str, "", on_registry_close=interrupted)
++
++        with pytest.raises(interruption):
++            registry.close()
++
++        assert ["first"] == closed
++        assert int not in registry
++
++        registry.close()
++
++        assert ["first"] == closed
++
++    @pytest.mark.asyncio
++    async def test_registry_aclose_cancelled(self, registry, closed):
++        """
++        All callbacks run before aclose() is cancelled.
++        """
++        started = asyncio.Event()
++
++        async def first():
++            await asyncio.sleep(0)
++            closed.append("first")
++
++        async def interrupted():
++            started.set()
++            await asyncio.Event().wait()
++
++        registry.register_value(int, 1, on_registry_close=first)
++        registry.register_value(str, "", on_registry_close=interrupted)
++
++        task = asyncio.create_task(registry.aclose())
++        await started.wait()
++        task.cancel()
++
++        with pytest.raises(asyncio.CancelledError):
++            await task
++
++        assert ["first"] == closed
++        assert int not in registry
++
++
++class Suspend:
++    """
++    An awaitable that never finishes.
++    """
++
++    def __await__(self):
++        yield
++
++
++def test_container_aclose_thrown_away(registry, container):
++    """
++    If the coroutine is closed, nothing else is awaited and the pending cleanup
++    stays scheduled.
++    """
++
++    async def factory():
++        yield 42
++        await Suspend()
++
++    registry.register_factory(int, factory)
++    registry.register_factory(str, factory)
++
++    with pytest.raises(StopIteration):
++        container.aget(int, str).send(None)
++
++    coro = container.aclose()
++    coro.send(None)
++    coro.close()
++
++    assert "<Container(instantiated=2, cleanups=1)>" == repr(container)
++
++    container._on_close.clear()
++
++
++def test_registry_aclose_thrown_away(registry):
++    """
++    Same for registries.
++    """
++
++    async def suspend():
++        await Suspend()
++
++    registry.register_value(int, 1, on_registry_close=suspend)
++    registry.register_value(str, "", on_registry_close=suspend)
++
++    coro = registry.aclose()
++    coro.send(None)
++    coro.close()
++
++    assert int in registry
++
++    registry._on_close.clear()

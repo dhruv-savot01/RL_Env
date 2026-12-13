@@ -1,0 +1,293 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index fd6b7d2..4c3b123 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -21,6 +21,10 @@ You can find our backwards-compatibility policy [here](https://github.com/hynek/
+   Importing *svcs* no longer imports the integrations and their frameworks; they are loaded when they are first accessed.
+   [#195](https://github.com/hynek/svcs/pull/195)
+ 
++- `svcs.Container.aget()` can now be called concurrently for the same service.
++  The service is created once and shared by all callers, instead of creating one instance per caller.
++  Circular dependencies between services that are acquired using `svcs.Container.aget()` now raise a `RecursionError` with a helpful message.
++
+ 
+ ## [26.2.0](https://github.com/hynek/svcs/compare/26.1.0...26.2.0) - 2026-08-24
+ 
+diff --git a/docs/core-concepts.md b/docs/core-concepts.md
+index 5421462..4187515 100644
+--- a/docs/core-concepts.md
++++ b/docs/core-concepts.md
+@@ -136,6 +136,9 @@ True
+ 
+ A container lives as long as you want the instances within to live – for example, as long as a request lives.
+ 
++If multiple {mod}`asyncio` tasks concurrently ask the same container for the same service using {meth}`~svcs.Container.aget`, the service is created once and shared by all of them.
++If creating it fails, all waiting tasks receive the same error and the next call tries again.
++
+ Our {doc}`integrations/index` offer a `svcs_from()` function to extract the container from the current environment, and a `get()` (and/or `aget()`) function that transparently gets the service from the current container for you.
+ Depending on your web framework, you may have to pass the current request object as the first argument to `svcs_from()` / `get()` / `aget()`.
+ 
+diff --git a/src/svcs/_core.py b/src/svcs/_core.py
+index f1626df..7e3b369 100644
+--- a/src/svcs/_core.py
++++ b/src/svcs/_core.py
+@@ -5,9 +5,11 @@
+ from __future__ import annotations
+ 
+ 
+-# unittest.mock is only needed by get_pings().
+-__lazy_modules__ = ["unittest.mock"]
++# asyncio is only needed once concurrent aget() calls have to wait for each
++# other and unittest.mock is only needed by get_pings().
++__lazy_modules__ = ["asyncio", "unittest.mock"]
+ 
++import asyncio
+ import inspect
+ import logging
+ import sys
+@@ -21,6 +23,7 @@ from contextlib import (
+     contextmanager,
+     suppress,
+ )
++from contextvars import ContextVar
+ from inspect import (
+     isasyncgenfunction,
+     isawaitable,
+@@ -561,6 +564,92 @@ def _takes_container(factory: Callable) -> bool:
+     )
+ 
+ 
++@attrs.define(eq=False)
++class _Creation:
++    """
++    A service that is being created by a :meth:`Container.aget` call.
++
++    Other callers that need the same service wait for it instead of creating
++    their own. If it's neither *succeeded* nor has an *error* once the waiters
++    are woken up, its caller has been cancelled and someone else has to take
++    over.
++
++    Attributes:
++        svc_type: The type of the service that is being created.
++
++        svc: The service, once the creation has *succeeded*.
++
++        succeeded: Whether *svc* is ready to be used.
++
++        error: The exception that has been raised by the creation, if any.
++
++        waits_for: Creations that have to finish before this one can finish.
++
++        waiters: One future for each waiting caller.
++    """
++
++    svc_type: _ServiceType
++    svc: object = None
++    succeeded: bool = False
++    error: Exception | None = None
++    waits_for: list[_Creation] = attrs.Factory(list)
++    waiters: list[asyncio.Future[None]] = attrs.Factory(list)
++
++    @contextmanager
++    def blocking(self, dependent: _Creation | None) -> Iterator[None]:
++        """
++        Record that *dependent* can't finish before this creation does.
++        """
++        if dependent is None:
++            yield
++            return
++
++        dependent.waits_for.append(self)
++        try:
++            yield
++        finally:
++            dependent.waits_for.remove(self)
++
++    def needs(self, other: _Creation) -> bool:
++        """
++        Check whether this creation can't finish before *other* does.
++        """
++        seen = set()
++        todo = [self]
++        while todo:
++            creation = todo.pop()
++            if creation is other:
++                return True
++
++            if creation not in seen:
++                seen.add(creation)
++                todo.extend(creation.waits_for)
++
++        return False
++
++    async def wait(self) -> None:
++        """
++        Wait until the creation is over -- one way or another.
++        """
++        # Every waiter needs its own future, because cancelling a task also
++        # cancels the future it's waiting for.
++        fut = asyncio.get_running_loop().create_future()
++        self.waiters.append(fut)
++        await fut
++
++    def wake_waiters(self) -> None:
++        for fut in self.waiters:
++            if not fut.done():
++                fut.set_result(None)
++
++
++# The creation whose factory is running in the current context. Inherited by
++# tasks that are started by the factory.
++_current_creation: ContextVar[_Creation | None] = ContextVar(
++    "svcs_current_creation", default=None
++)
++
++
+ T1 = TypeVar("T1")
+ T2 = TypeVar("T2")
+ T3 = TypeVar("T3")
+@@ -616,6 +705,9 @@ class Container:
+             AbstractContextManager | AbstractAsyncContextManager,
+         ]
+     ] = attrs.Factory(list)
++    _creations: dict[_ServiceType, _Creation] = attrs.field(
++        factory=dict, init=False
++    )
+ 
+     def __repr__(self) -> str:
+         return (
+@@ -1159,43 +1251,102 @@ class Container:
+         Also works with synchronous services, so in an async application, just
+         use this.
+ 
+-        .. versionchanged:: 25.1.0
+-           Synchronous context managers are now entered/exited, too.
+-        """
+-        rv = []
+-        for svc_type in svc_types:
+-            cached, svc, rs = self._lookup(svc_type)
+-            if cached:
+-                rv.append(svc)
+-                continue
++        Can be called concurrently by multiple :mod:`asyncio` tasks: a service
++        is only created once and shared by all callers. If the creation fails,
++        all callers that have been waiting for it receive the same error.
+ 
+-            if rs.enter and isinstance(svc, AbstractAsyncContextManager):
+-                self._on_close.append((rs, svc))
+-                svc = await svc.__aenter__()
+-            elif rs.enter and isinstance(svc, AbstractContextManager):
+-                self._on_close.append((rs, svc))
+-                svc = svc.__enter__()
+-            # _lookup() doesn't handle async factories, so we have to live with
+-            # some repetition.
+-            elif isawaitable(svc):
+-                # Execute the factory. Until now, we've only created the
+-                # awaitable.
+-                svc = await svc
+-
+-                # Factory returned a contextmanager.
+-                match svc:
+-                    case AbstractAsyncContextManager() if rs.enter:
+-                        self._on_close.append((rs, svc))
+-                        svc = await svc.__aenter__()
+-                    case AbstractContextManager() if rs.enter:
+-                        self._on_close.append((rs, svc))
+-                        svc = svc.__enter__()
++        Raises:
++            RecursionError:
++                If services depend on each other such that none of them can be
++                created.
+ 
+-            self._instantiated[svc_type] = (svc, rs)
++        .. versionchanged:: 25.1.0
++           Synchronous context managers are now entered/exited, too.
+ 
+-            rv.append(svc)
++        .. versionchanged:: 26.3.0
++           Concurrent calls for the same service now share one instance.
++        """
++        rv = [await self._aget_shared(svc_type) for svc_type in svc_types]
+ 
+         if len(rv) == 1:
+             return rv[0]
+ 
+         return rv
++
++    async def _aget_shared(self, svc_type: _ServiceType) -> object:
++        """
++        Get *svc_type* from the cache, from a concurrent caller that is already
++        creating it, or create it ourselves.
++        """
++        dependent = _current_creation.get()
++
++        while creation := self._creations.get(svc_type):
++            if dependent is not None and creation.needs(dependent):
++                msg = (
++                    "Circular dependency: "
++                    f"{_full_name(dependent.svc_type)} and "
++                    f"{_full_name(svc_type)} need each other."
++                )
++                raise RecursionError(msg)
++
++            with creation.blocking(dependent):
++                await creation.wait()
++
++            if creation.error is not None:
++                raise creation.error
++
++            if creation.succeeded:
++                return creation.svc
++
++        if cached_data := self._instantiated.get(svc_type):
++            return cached_data[0]
++
++        creation = self._creations[svc_type] = _Creation(svc_type)
++        _current_creation.set(creation)
++        try:
++            with creation.blocking(dependent):
++                creation.svc = await self._acreate(svc_type)
++            creation.succeeded = True
++        except Exception as e:
++            creation.error = e
++            raise
++        finally:
++            # Don't use ContextVar.reset(): the coroutine may be closed from a
++            # different context.
++            _current_creation.set(dependent)
++            del self._creations[svc_type]
++            creation.wake_waiters()
++
++        return creation.svc
++
++    async def _acreate(self, svc_type: _ServiceType) -> object:
++        """
++        Create *svc_type*, register its cleanup, and cache it.
++        """
++        _, svc, rs = self._lookup(svc_type)
++
++        if rs.enter and isinstance(svc, AbstractAsyncContextManager):
++            self._on_close.append((rs, svc))
++            svc = await svc.__aenter__()
++        elif rs.enter and isinstance(svc, AbstractContextManager):
++            self._on_close.append((rs, svc))
++            svc = svc.__enter__()
++        # _lookup() doesn't handle async factories, so we have to live with
++        # some repetition.
++        elif isawaitable(svc):
++            # Execute the factory. Until now, we've only created the
++            # awaitable.
++            svc = await svc
++
++            # Factory returned a contextmanager.
++            match svc:
++                case AbstractAsyncContextManager() if rs.enter:
++                    self._on_close.append((rs, svc))
++                    svc = await svc.__aenter__()
++                case AbstractContextManager() if rs.enter:
++                    self._on_close.append((rs, svc))
++                    svc = svc.__enter__()
++
++        self._instantiated[svc_type] = (svc, rs)
++
++        return svc

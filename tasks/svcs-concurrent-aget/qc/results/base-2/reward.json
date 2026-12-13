@@ -1,0 +1,11 @@
+{
+  "reward": 0,
+  "score": 0.0,
+  "single_creation": 0,
+  "failure_and_cancellation": 0,
+  "liveness": 0,
+  "compatibility": 1,
+  "own_tests": 0,
+  "ci_gates": 1,
+  "docs": 0
+}

@@ -1,0 +1,220 @@
+{
+  "task": "svcs-reliable-cleanup",
+  "success": false,
+  "score": 0,
+  "failed_blockers": [
+    "interruptions"
+  ],
+  "criteria": [
+    {
+      "id": "order",
+      "requirement": "A service is cleaned up before the services that it acquired while being created. Instruction: What we want, 1.",
+      "blocker": true,
+      "weight": 15,
+      "passed": true,
+      "checks": [
+        {
+          "type": "hidden_tests",
+          "file": "test_order.py",
+          "passed": true,
+          "evidence": {
+            "passed": 20,
+            "expected": 20,
+            "problems": {}
+          }
+        }
+      ]
+    },
+    {
+      "id": "failed_enter",
+      "requirement": "Context managers that haven't been entered successfully aren't exited. Instruction: What we want, 2.",
+      "blocker": true,
+      "weight": 15,
+      "passed": true,
+      "checks": [
+        {
+          "type": "hidden_tests",
+          "file": "test_failed_enter.py",
+          "passed": true,
+          "evidence": {
+            "passed": 7,
+            "expected": 7,
+            "problems": {}
+          }
+        }
+      ]
+    },
+    {
+      "id": "interruptions",
+      "requirement": "Interruptions are raised after all remaining cleanups have run, for containers, local registries, and registries. Instruction: What we want, 3.",
+      "blocker": true,
+      "weight": 20,
+      "passed": false,
+      "checks": [
+        {
+          "type": "hidden_tests",
+          "file": "test_interruption.py",
+          "passed": false,
+          "evidence": {
+            "passed": 8,
+            "expected": 15,
+            "problems": {
+              "test_interruption::test_registry[KeyboardInterrupt-False]": "AssertionError: assert ['c', 'b', 'a'] == ['c', 'b']",
+              "test_interruption::test_registry[KeyboardInterrupt-True]": "AssertionError: assert ['c', 'b', 'a'] == ['c', 'b']",
+              "test_interruption::test_registry[Interrupt-False]": "AssertionError: assert ['c', 'b', 'a'] == ['c', 'b']",
+              "test_interruption::test_registry[Interrupt-True]": "AssertionError: assert ['c', 'b', 'a'] == ['c', 'b']",
+              "test_interruption::test_local_registry[False]": "AssertionError: assert ['a'] == []",
+              "test_interruption::test_local_registry[True]": "AssertionError: assert ['a'] == []",
+              "test_interruption::test_cancel_registry_aclose": "AssertionError: assert ['a'] == []"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "late_acquisitions",
+      "requirement": "Services that are first acquired by a cleanup are cleaned up by the same call. Instruction: What we want, 4.",
+      "blocker": true,
+      "weight": 10,
+      "passed": true,
+      "checks": [
+        {
+          "type": "hidden_tests",
+          "file": "test_late_acquisition.py",
+          "passed": true,
+          "evidence": {
+            "passed": 5,
+            "expected": 5,
+            "problems": {}
+          }
+        }
+      ]
+    },
+    {
+      "id": "compatibility",
+      "requirement": "Errors are logged and ignored, sync closing skips async cleanups, cleanups don't overlap, the public API is unchanged, and the existing test suite passes. Instruction: What must not change.",
+      "blocker": true,
+      "weight": 15,
+      "passed": true,
+      "checks": [
+        {
+          "type": "hidden_tests",
+          "file": "test_compatibility.py",
+          "passed": true,
+          "evidence": {
+            "passed": 12,
+            "expected": 12,
+            "problems": {}
+          }
+        },
+        {
+          "type": "existing_tests",
+          "passed": true,
+          "evidence": {
+            "tests": 208,
+            "problems": {}
+          }
+        }
+      ]
+    },
+    {
+      "id": "own_tests",
+      "requirement": "The submission adds regression tests to tests/ that pass with the change and fail without it.",
+      "blocker": true,
+      "weight": 10,
+      "passed": true,
+      "checks": [
+        {
+          "type": "own_tests",
+          "passed": true,
+          "evidence": {
+            "problems_with_change": {},
+            "fail_without_change": [
+              "tests.test_cleanup.TestOrder::test_sync",
+              "tests.test_cleanup.TestOrder::test_async[True-contextmanager]",
+              "tests.test_cleanup.TestOrder::test_async[True-asynccontextmanager]",
+              "tests.test_cleanup.TestOrder::test_async[False-contextmanager]",
+              "tests.test_cleanup.TestOrder::test_async[False-asynccontextmanager]",
+              "tests.test_cleanup::test_failed_enter",
+              "tests.test_cleanup.TestLateAcquisition::test_cleaned_up[True]",
+              "tests.test_cleanup.TestLateAcquisition::test_cleaned_up[False]",
+              "tests.test_cleanup.TestInterruptions::test_container_close[KeyboardInterrupt]",
+              "tests.test_cleanup.TestInterruptions::test_container_close[SystemExit]",
+              "tests.test_cleanup.TestInterruptions::test_local_registry_close[KeyboardInterrupt]",
+              "tests.test_cleanup.TestInterruptions::test_local_registry_close[SystemExit]",
+              "tests.test_cleanup.TestInterruptions::test_container_aclose_cancelled",
+              "tests.test_cleanup.TestInterruptions::test_local_registry_aclose_cancelled",
+              "tests.test_cleanup::test_container_aclose_thrown_away"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "ci_gates",
+      "requirement": "The submission passes the project's CI gates: ruff check, ruff format, mypy, and full coverage of added code.",
+      "blocker": false,
+      "weight": 8,
+      "passed": true,
+      "checks": [
+        {
+          "type": "commands",
+          "commands": [
+            "ruff check --no-cache .",
+            "ruff format --no-cache --check .",
+            "mypy --cache-dir=/dev/null src"
+          ],
+          "passed": true,
+          "evidence": {
+            "ruff check --no-cache .": "ok",
+            "ruff format --no-cache --check .": "ok",
+            "mypy --cache-dir=/dev/null src": "ok"
+          }
+        },
+        {
+          "type": "coverage_of_added_code",
+          "passed": true,
+          "evidence": {
+            "not_covered": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "docs",
+      "requirement": "The change is documented in the changelog and in the docstrings of the affected methods.",
+      "blocker": false,
+      "weight": 7,
+      "passed": true,
+      "checks": [
+        {
+          "type": "changelog",
+          "mentions": [
+            "svcs.Container.close()",
+            "svcs.Container.aclose()",
+            "svcs.Registry.close()",
+            "svcs.Registry.aclose()"
+          ],
+          "passed": true,
+          "evidence": {
+            "not_mentioned": []
+          }
+        },
+        {
+          "type": "docstrings",
+          "methods": [
+            "Container.close",
+            "Container.aclose",
+            "Registry.close",
+            "Registry.aclose"
+          ],
+          "directive": "versionchanged:: 26.3.0",
+          "passed": true,
+          "evidence": {
+            "not_documented": []
+          }
+        }
+      ]
+    }
+  ]
+}

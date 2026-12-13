@@ -1,0 +1,71 @@
+{
+  "test_compatibility.py": [
+    "test_compatibility::test_cleanups_run_one_after_the_other",
+    "test_compatibility::test_container_can_be_used_again[False]",
+    "test_compatibility::test_container_can_be_used_again[True]",
+    "test_compatibility::test_enter_false",
+    "test_compatibility::test_errors_are_logged_and_ignored[False]",
+    "test_compatibility::test_errors_are_logged_and_ignored[True]",
+    "test_compatibility::test_public_api",
+    "test_compatibility::test_suppress_context_exit[False-False]",
+    "test_compatibility::test_suppress_context_exit[False-True]",
+    "test_compatibility::test_suppress_context_exit[True-False]",
+    "test_compatibility::test_suppress_context_exit[True-True]",
+    "test_compatibility::test_sync_close_skips_async_cleanups"
+  ],
+  "test_failed_enter.py": [
+    "test_failed_enter::test_cancelled_while_entering",
+    "test_failed_enter::test_not_exited[coroutine_async-True]",
+    "test_failed_enter::test_not_exited[coroutine_sync-True]",
+    "test_failed_enter::test_not_exited[sync-False]",
+    "test_failed_enter::test_not_exited[sync-True]",
+    "test_failed_enter::test_retry_after_failure[False]",
+    "test_failed_enter::test_retry_after_failure[True]"
+  ],
+  "test_interruption.py": [
+    "test_interruption::test_cancel_container_aclose",
+    "test_interruption::test_cancel_registry_aclose",
+    "test_interruption::test_container[Interrupt-False]",
+    "test_interruption::test_container[Interrupt-True]",
+    "test_interruption::test_container[KeyboardInterrupt-False]",
+    "test_interruption::test_container[KeyboardInterrupt-True]",
+    "test_interruption::test_local_registry[False]",
+    "test_interruption::test_local_registry[True]",
+    "test_interruption::test_more_than_one_interruption[False]",
+    "test_interruption::test_more_than_one_interruption[True]",
+    "test_interruption::test_registry[Interrupt-False]",
+    "test_interruption::test_registry[Interrupt-True]",
+    "test_interruption::test_registry[KeyboardInterrupt-False]",
+    "test_interruption::test_registry[KeyboardInterrupt-True]",
+    "test_interruption::test_timeout_around_context_manager"
+  ],
+  "test_late_acquisition.py": [
+    "test_late_acquisition::test_late_acquisition[False]",
+    "test_late_acquisition::test_late_acquisition[True]",
+    "test_late_acquisition::test_late_acquisition_does_not_hold_up_others[False]",
+    "test_late_acquisition::test_late_acquisition_does_not_hold_up_others[True]",
+    "test_late_acquisition::test_late_async_acquisition"
+  ],
+  "test_order.py": [
+    "test_order::test_dependency_is_usable_in_cleanup[False]",
+    "test_order::test_dependency_is_usable_in_cleanup[True]",
+    "test_order::test_dependency_outlives_dependent[False-async_class-True]",
+    "test_order::test_dependency_outlives_dependent[False-async_generator-True]",
+    "test_order::test_dependency_outlives_dependent[False-class-False]",
+    "test_order::test_dependency_outlives_dependent[False-class-True]",
+    "test_order::test_dependency_outlives_dependent[False-coroutine_async_cm-True]",
+    "test_order::test_dependency_outlives_dependent[False-coroutine_sync_cm-True]",
+    "test_order::test_dependency_outlives_dependent[False-generator-False]",
+    "test_order::test_dependency_outlives_dependent[False-generator-True]",
+    "test_order::test_dependency_outlives_dependent[True-async_class-True]",
+    "test_order::test_dependency_outlives_dependent[True-async_generator-True]",
+    "test_order::test_dependency_outlives_dependent[True-class-False]",
+    "test_order::test_dependency_outlives_dependent[True-class-True]",
+    "test_order::test_dependency_outlives_dependent[True-coroutine_async_cm-True]",
+    "test_order::test_dependency_outlives_dependent[True-coroutine_sync_cm-True]",
+    "test_order::test_dependency_outlives_dependent[True-generator-False]",
+    "test_order::test_dependency_outlives_dependent[True-generator-True]",
+    "test_order::test_independent_services[False]",
+    "test_order::test_independent_services[True]"
+  ]
+}
