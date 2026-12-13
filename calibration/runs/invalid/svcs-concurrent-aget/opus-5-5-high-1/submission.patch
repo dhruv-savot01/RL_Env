@@ -1,0 +1,55 @@
+diff --git a/src/svcs/_core.py b/src/svcs/_core.py
+index f1626df..b71ddfe 100644
+--- a/src/svcs/_core.py
++++ b/src/svcs/_core.py
+@@ -6,8 +6,10 @@ from __future__ import annotations
+ 
+ 
+ # unittest.mock is only needed by get_pings().
+-__lazy_modules__ = ["unittest.mock"]
++# asyncio is only needed if concurrent aget() calls wait for each other.
++__lazy_modules__ = ["asyncio", "unittest.mock"]
+ 
++import asyncio
+ import inspect
+ import logging
+ import sys
+@@ -28,6 +30,7 @@ from inspect import (
+     iscoroutinefunction,
+     isgeneratorfunction,
+ )
++from contextvars import ContextVar
+ from types import TracebackType
+ from typing import Any, TypeAlias, TypeVar, overload
+ from unittest.mock import MagicMock
+@@ -813,11 +816,20 @@ class Container:
+         If it's cached, only the first two items of the returned tupled are
+         meaningful.
+         """
+-        rs: RegisteredService | None = None
+         if cached_data := self._instantiated.get(svc_type):
+             svc, rs = cached_data
+             return True, svc, rs
+ 
++        svc, rs = self._call_factory(svc_type)
++        return False, svc, rs
++
++    def _call_factory(
++        self, svc_type: _ServiceType
++    ) -> tuple[object, RegisteredService]:
++        """
++        Look up svc_type in the registries and call its factory.
++        """
++        rs: RegisteredService | None = None
+         if self._lazy_local_registry is not None:
+             with suppress(ServiceNotFoundError):
+                 rs = self._lazy_local_registry.get_registered_service_for(
+@@ -828,7 +840,7 @@ class Container:
+             rs = self.registry.get_registered_service_for(svc_type)
+ 
+         svc = rs.factory(self) if rs.takes_container else rs.factory()
+-        return False, svc, rs
++        return svc, rs
+ 
+     def register_local_factory(
+         self,

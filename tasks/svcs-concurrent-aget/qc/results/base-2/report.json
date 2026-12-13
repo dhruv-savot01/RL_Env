@@ -32,10 +32,10 @@
               "test_single_creation::test_shared_instance[True-async_generator]": "assert 1 == 5",
               "test_single_creation::test_shared_instance[True-returns_async_cm]": "assert 1 == 5",
               "test_single_creation::test_shared_instance[True-returns_sync_cm]": "assert 1 == 5",
-              "test_single_creation::test_late_caller_joins": "assert <support.A object at 0x7fbe1ff19770> is <support.A object at 0x7fbe1ff194f0>",
-              "test_single_creation::test_shared_dependency": "assert <support.D object at 0x7fbe2007d400> is <support.D object at 0x7fbe200c1950>",
-              "test_single_creation::test_multiple_types_in_opposite_order": "assert <support.B object at 0x7fbe2007de80> is <support.B object at 0x7fbe200c1a90>",
-              "test_single_creation::test_aautowire": "assert <test_single_creation.test_aautowire.<locals>.Wired object at 0x7fbe2007e120> is <test_single_creation.test_aautowire.<locals>.Wired object at 0x7fbe200c0a50>"
+              "test_single_creation::test_late_caller_joins": "assert <support.A object at 0x7f3cff7e1810> is <support.A object at 0x7f3cff7e1590>",
+              "test_single_creation::test_shared_dependency": "assert <support.D object at 0x7f3cff741400> is <support.D object at 0x7f3cff78d950>",
+              "test_single_creation::test_multiple_types_in_opposite_order": "assert <support.B object at 0x7f3cff741e80> is <support.B object at 0x7f3cff78da90>",
+              "test_single_creation::test_aautowire": "assert <test_single_creation.test_aautowire.<locals>.Wired object at 0x7f3cff742120> is <test_single_creation.test_aautowire.<locals>.Wired object at 0x7f3cff78ca50>"
             }
           }
         }
@@ -59,7 +59,7 @@
               "test_failure_and_cancellation::test_failure_reaches_all_waiting_callers": "AssertionError: assert [<class 'test...lation.Boom'>] == [<class 'test... 'support.A'>]",
               "test_failure_and_cancellation::test_first_caller_cancelled[coroutine]": "assert False",
               "test_failure_and_cancellation::test_first_caller_cancelled[async_generator]": "assert False",
-              "test_failure_and_cancellation::test_waiting_caller_cancelled": "assert <support.A object at 0x7f692f245050> is <support.A object at 0x7f692f1ef3e0>"
+              "test_failure_and_cancellation::test_waiting_caller_cancelled": "assert <support.A object at 0x7f52acd4d050> is <support.A object at 0x7f52accef3e0>"
             }
           }
         }
@@ -82,7 +82,7 @@
             "problems": {
               "test_liveness::test_circle_fan_out": "RecursionError: maximum recursion depth exceeded",
               "test_liveness::test_diamond_is_not_a_circle": "assert 1 == 6",
-              "test_liveness::test_opposite_waiting_is_not_a_circle": "assert <support.C object at 0x7f1451721a90> is <support.C object at 0x7f14517225d0>"
+              "test_liveness::test_opposite_waiting_is_not_a_circle": "assert <support.C object at 0x7fd979ad1a90> is <support.C object at 0x7fd979ad25d0>"
             }
           }
         }

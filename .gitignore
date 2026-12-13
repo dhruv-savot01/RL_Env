@@ -225,4 +225,3 @@ __marimo__/
 # Raw solver transcripts contain session metadata
 calibration/runs/**/transcript.jsonl
 calibration/runs/**/stderr.log
-calibration/runs/*/opus-5-5-high-*/

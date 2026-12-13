@@ -162,12 +162,15 @@ The verifier reports `reward` (0 or 1), `score` (0 to 1), and one value per crit
 | Reference without tests | Missing tests block | 0 |
 | Task 1: lock per type, background task, first caller's future | The three obvious fixes | 0 |
 | Task 2: registries forgotten, only cancellation handled | Incomplete fixes | 0 |
+| Early exit: the package ends the test process with "success" | Tests can't be skipped (D18) | 0 |
+| Lint errors, hidden by changed project settings | Checks can't be configured away (D15); one follow-up is acceptable | 92 |
+| Lint errors and no changelog entry | Two follow-ups are too many (D25) | 85 |
 
-All results match the expectation. See `tasks/*/qc/RESULTS.md`.
+The expected score of every patch is stored in `qc/expected_scores.json`, and `qc/run_qc.sh` fails if a score differs. All 27 scores (14 for Task 1, 13 for Task 2) match. See `tasks/*/qc/RESULTS.md`.
 
 ### D27. Wrong patches are complete otherwise
 
-The wrong patches contain tests, changelog entries, and clean code. They fail only because of their behavior, which shows that the behavioral criteria do the work.
+The patches called *wrong* contain tests, changelog entries, and clean code. They fail only because of their behavior, which shows that the behavioral criteria do the work.
 
 ## 8. Calibration
 
@@ -181,7 +184,7 @@ Same image, instruction, model, effort, tools, and time limit. The exact command
 
 ### D30. Valid and invalid attempts
 
-An attempt is valid if the agent stopped on its own accord. Usage limits, API errors, and timeouts make it invalid; it is then reported separately and doesn't count for pass@k.
+An attempt is valid if the agent stopped on its own accord or used up its 60 minutes; the time limit is part of the task, so whatever is in the workspace then is graded. Usage limits and API errors make an attempt invalid. Invalid attempts are kept in `calibration/runs/invalid` and don't count for pass@k. This rule was fixed before the first verdict was known.
 
 ### D31. The task is not adjusted to observed solutions
 
@@ -190,6 +193,6 @@ The rubric and the hidden tests are not tightened to reject solutions that were 
 ## 9. Open points
 
 - **No pass rate yet.** Five attempts with Claude Opus 5.5 were started on Task 1. All five were stopped by the usage limit of the account after 9 to 12 turns (API error 429). According to D30 they are invalid, so pass@1 and pass@3 are unknown and the difficulty target is unproven.
-- **Harbor was only used to validate the packages.** Harbor 0.28 loads both. A complete `harbor run` failed on the development machine because of its rootless podman setup. All results come from the equivalent scripts in `qc/`.
+- **Harbor's network policies weren't exercised.** Both tasks run end to end with Harbor 0.28 (reference: 1, no change: 0). The development machine can't start Harbor's network helper, so the network settings were removed from a temporary copy for these runs. See `qc/harbor/README.md`.
 - **Task 2 has not been attempted by a model.**
 

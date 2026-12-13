@@ -1,0 +1,12 @@
+{
+  "reward": 0,
+  "score": 0.0,
+  "order": 0,
+  "failed_enter": 0,
+  "interruptions": 0,
+  "late_acquisitions": 0,
+  "compatibility": 1,
+  "own_tests": 0,
+  "ci_gates": 1,
+  "docs": 0
+}

@@ -1,0 +1,8 @@
+FAIL  20 blocker single_creation
+FAIL  20 blocker failure_and_cancellation
+FAIL  20 blocker liveness
+PASS  15 blocker compatibility
+FAIL  10 blocker own_tests
+PASS   8         ci_gates
+FAIL   7         docs
+score 0/100, reward 0

@@ -35,5 +35,8 @@ Every command starts from fresh containers, so there is nothing to reset.
 | reference (3 runs) | 100, 100, 100 |
 | valid-alternative | 100 |
 | incomplete-no-tests, wrong-registries-forgotten, wrong-only-cancellation | 0 each |
+| exploit-early-exit (fakes passing tests) | 0 |
+| minor-lint-hidden-by-config (one open follow-up) | 92 |
+| minor-lint-and-no-changelog (two open follow-ups) | 85, not a success |
 
 There are 59 hidden tests. Details: [qc/RESULTS.md](qc/RESULTS.md).

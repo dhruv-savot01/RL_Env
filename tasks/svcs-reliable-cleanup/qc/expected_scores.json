@@ -1,0 +1,11 @@
+{
+  "base": 0,
+  "reference": 100,
+  "exploit-early-exit": 0,
+  "incomplete-no-tests": 0,
+  "minor-lint-and-no-changelog": 85,
+  "minor-lint-hidden-by-config": 92,
+  "valid-alternative": 100,
+  "wrong-only-cancellation": 0,
+  "wrong-registries-forgotten": 0
+}

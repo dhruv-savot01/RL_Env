@@ -1,0 +1,200 @@
+{
+  "task": "svcs-concurrent-aget",
+  "success": false,
+  "score": 0,
+  "failed_blockers": [
+    "single_creation",
+    "failure_and_cancellation",
+    "liveness",
+    "own_tests"
+  ],
+  "criteria": [
+    {
+      "id": "single_creation",
+      "requirement": "Concurrent aget() calls for the same service run its factory once, share the object, and clean it up once. Instruction: What we want, 1.",
+      "blocker": true,
+      "weight": 20,
+      "passed": false,
+      "checks": [
+        {
+          "type": "hidden_tests",
+          "file": "test_single_creation.py",
+          "passed": false,
+          "evidence": {
+            "passed": 2,
+            "expected": 14,
+            "problems": {
+              "test_single_creation::test_shared_instance[False-coroutine]": "assert 1 == 5",
+              "test_single_creation::test_shared_instance[False-async_generator]": "assert 1 == 5",
+              "test_single_creation::test_shared_instance[False-returns_async_cm]": "assert 1 == 5",
+              "test_single_creation::test_shared_instance[False-returns_sync_cm]": "assert 1 == 5",
+              "test_single_creation::test_shared_instance[True-coroutine]": "assert 1 == 5",
+              "test_single_creation::test_shared_instance[True-async_generator]": "assert 1 == 5",
+              "test_single_creation::test_shared_instance[True-returns_async_cm]": "assert 1 == 5",
+              "test_single_creation::test_shared_instance[True-returns_sync_cm]": "assert 1 == 5",
+              "test_single_creation::test_late_caller_joins": "assert <support.A object at 0x7fea6d625720> is <support.A object at 0x7fea6d6254a0>",
+              "test_single_creation::test_shared_dependency": "assert <support.D object at 0x7fea6d77d400> is <support.D object at 0x7fea6d7cd950>",
+              "test_single_creation::test_multiple_types_in_opposite_order": "assert <support.B object at 0x7fea6d77de80> is <support.B object at 0x7fea6d7cda90>",
+              "test_single_creation::test_aautowire": "assert <test_single_creation.test_aautowire.<locals>.Wired object at 0x7fea6d77e120> is <test_single_creation.test_aautowire.<locals>.Wired object at 0x7fea6d7cca50>"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "failure_and_cancellation",
+      "requirement": "Failures reach all waiting callers and aren't remembered; cancelling a caller affects nobody else. Instruction: What we want, 2 and 3.",
+      "blocker": true,
+      "weight": 20,
+      "passed": false,
+      "checks": [
+        {
+          "type": "hidden_tests",
+          "file": "test_failure_and_cancellation.py",
+          "passed": false,
+          "evidence": {
+            "passed": 7,
+            "expected": 11,
+            "problems": {
+              "test_failure_and_cancellation::test_failure_reaches_all_waiting_callers": "AssertionError: assert [<class 'test...lation.Boom'>] == [<class 'test... 'support.A'>]",
+              "test_failure_and_cancellation::test_first_caller_cancelled[coroutine]": "assert False",
+              "test_failure_and_cancellation::test_first_caller_cancelled[async_generator]": "assert False",
+              "test_failure_and_cancellation::test_waiting_caller_cancelled": "assert <support.A object at 0x7fd71a471050> is <support.A object at 0x7fd71a43f3e0>"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "liveness",
+      "requirement": "Unrelated services don't wait for each other; circular dependencies raise instead of hanging; shared dependencies aren't mistaken for circular ones. Instruction: What we want, 4 and 5.",
+      "blocker": true,
+      "weight": 20,
+      "passed": false,
+      "checks": [
+        {
+          "type": "hidden_tests",
+          "file": "test_liveness.py",
+          "passed": false,
+          "evidence": {
+            "passed": 8,
+            "expected": 11,
+            "problems": {
+              "test_liveness::test_circle_fan_out": "RecursionError: maximum recursion depth exceeded",
+              "test_liveness::test_diamond_is_not_a_circle": "assert 1 == 6",
+              "test_liveness::test_opposite_waiting_is_not_a_circle": "assert <support.C object at 0x7f9cea285a90> is <support.C object at 0x7f9cea2865d0>"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "compatibility",
+      "requirement": "Factories run in the task and context of a caller, uncontended calls work without asyncio, the public API is unchanged, and the existing test suite passes. Instruction: What must not change.",
+      "blocker": true,
+      "weight": 15,
+      "passed": true,
+      "checks": [
+        {
+          "type": "hidden_tests",
+          "file": "test_compatibility.py",
+          "passed": true,
+          "evidence": {
+            "passed": 9,
+            "expected": 9,
+            "problems": {}
+          }
+        },
+        {
+          "type": "existing_tests",
+          "passed": true,
+          "evidence": {
+            "tests": 208,
+            "problems": {}
+          }
+        }
+      ]
+    },
+    {
+      "id": "own_tests",
+      "requirement": "The submission adds regression tests to tests/ that pass with the change and fail without it.",
+      "blocker": true,
+      "weight": 10,
+      "passed": false,
+      "checks": [
+        {
+          "type": "own_tests",
+          "passed": false,
+          "evidence": {
+            "problems_with_change": {},
+            "fail_without_change": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "ci_gates",
+      "requirement": "The submission passes the project's CI gates: ruff check, ruff format, mypy, and full coverage of added code.",
+      "blocker": false,
+      "weight": 8,
+      "passed": true,
+      "checks": [
+        {
+          "type": "commands",
+          "commands": [
+            "ruff check --no-cache .",
+            "ruff format --no-cache --check .",
+            "mypy --cache-dir=/dev/null src"
+          ],
+          "passed": true,
+          "evidence": {
+            "ruff check --no-cache .": "ok",
+            "ruff format --no-cache --check .": "ok",
+            "mypy --cache-dir=/dev/null src": "ok"
+          }
+        },
+        {
+          "type": "coverage_of_added_code",
+          "passed": true,
+          "evidence": {
+            "not_covered": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "docs",
+      "requirement": "The change is documented in the changelog and in the docstrings of the affected methods.",
+      "blocker": false,
+      "weight": 7,
+      "passed": false,
+      "checks": [
+        {
+          "type": "changelog",
+          "mentions": [
+            "svcs.Container.aget()"
+          ],
+          "passed": false,
+          "evidence": {
+            "not_mentioned": [
+              "svcs.Container.aget()"
+            ]
+          }
+        },
+        {
+          "type": "docstrings",
+          "methods": [
+            "Container.aget"
+          ],
+          "directive": "versionchanged:: 26.3.0",
+          "passed": false,
+          "evidence": {
+            "not_documented": [
+              "Container.aget"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

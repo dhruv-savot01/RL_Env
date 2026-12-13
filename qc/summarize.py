@@ -1,12 +1,14 @@
 """
-Turn a directory of graded runs into a Markdown table.
+Turn a directory of graded runs into a Markdown table and compare the scores
+with the expected ones. Exits with an error if a score is a surprise.
 
-Usage: summarize.py <results directory> <output file>
+Usage: summarize.py <results directory> <expected_scores.json> <output file>
 """
 
 import io
 import json
 import os
+import re
 import sys
 
 
@@ -47,7 +49,10 @@ def problems(report):
             yield "**%s** -- %s" % (criterion["id"], what)
 
 
-def main(results, out):
+def main(results, expected, out):
+    with io.open(expected, encoding="utf8") as f:
+        expected = json.load(f)
+    surprises = []
     runs = []
     for name in sorted(os.listdir(results)):
         with io.open(
@@ -57,13 +62,23 @@ def main(results, out):
 
     ids = [c["id"] for c in runs[0][1]["criteria"]]
     lines = ["# QC results: %s" % runs[0][1]["task"], ""]
-    lines.append("| run | reward | score | %s |" % " | ".join(ids))
-    lines.append("|---" * (len(ids) + 3) + "|")
+    lines.append("| run | expected | score | reward | %s |" % " | ".join(ids))
+    lines.append("|---" * (len(ids) + 4) + "|")
     for name, report in runs:
         marks = ["pass" if c["passed"] else "FAIL" for c in report["criteria"]]
+        # base-1, base-2, ... are repetitions of base
+        want = expected[re.sub(r"-[0-9]+$", "", name)]
+        if want != report["score"]:
+            surprises.append("%s: %d, not %d" % (name, report["score"], want))
         lines.append(
-            "| %s | %d | %d | %s |"
-            % (name, report["success"], report["score"], " | ".join(marks))
+            "| %s | %d | %d | %d | %s |"
+            % (
+                name,
+                want,
+                report["score"],
+                report["success"],
+                " | ".join(marks),
+            )
         )
     lines += ["", "## Why runs lost points"]
     for name, report in runs:
@@ -74,6 +89,10 @@ def main(results, out):
 
     with io.open(out, "w", encoding="utf8") as f:
         f.write(u"\n".join(lines) + u"\n")
+
+    if surprises:
+        sys.exit("unexpected scores:\n" + "\n".join(surprises))
+    print("all %d scores are as expected" % len(runs))
 
 
 main(*sys.argv[1:])

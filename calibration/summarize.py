@@ -86,13 +86,11 @@ def main(directory):
         ]
         write_log(run, meta, events)
         final = next((e for e in events if e["type"] == "result"), None)
-        # An attempt is valid if the agent has stopped on its own accord.
-        # Everything else is a problem of the infrastructure.
-        valid = (
-            final is not None
-            and not final["is_error"]
-            and meta["exit_status"] == 0
-        )
+        # An attempt is valid if the agent has stopped on its own accord or has
+        # used up its time (exit status of timeout(1)): the time limit is part
+        # of the task. Everything else is a problem of the infrastructure.
+        timed_out = meta["exit_status"] == 124
+        valid = timed_out or (final is not None and not final["is_error"])
         report = json.loads((run / "report.json").read_text())
         runs.append((meta, final, valid, report))
 

@@ -23,11 +23,11 @@ qc/grade.sh svcs-concurrent-aget reference out/reference
 qc/run_qc.sh svcs-concurrent-aget
 ```
 
-The packages use the Harbor format with a separate verifier: `harbor run -p tasks/svcs-concurrent-aget -a oracle`.
+The packages use the Harbor format with a separate verifier: `harbor run -p tasks/svcs-concurrent-aget -a oracle`. Both were run end to end with Harbor 0.28: the reference earns 1, an unchanged repository 0. See [qc/harbor](qc/harbor/README.md).
 
 ## QC evidence
 
-For both tasks, the untouched base scores 0 and the reference 100 in three of three runs. A structurally different valid solution scores 100. All wrong or incomplete patches score 0 and fail the criterion they were written for. See [Task 1](tasks/svcs-concurrent-aget/qc/RESULTS.md) and [Task 2](tasks/svcs-reliable-cleanup/qc/RESULTS.md).
+For both tasks, the untouched base scores 0 and the reference 100 in three of three runs. A structurally different valid solution scores 100. All wrong or incomplete patches score 0 and fail the criterion they were written for, and so does a patch that fakes passing tests. All 27 scores match `qc/expected_scores.json` of their task; `qc/run_qc.sh` fails otherwise. See [Task 1](tasks/svcs-concurrent-aget/qc/RESULTS.md) and [Task 2](tasks/svcs-reliable-cleanup/qc/RESULTS.md).
 
 ## Model runs
 
@@ -47,7 +47,7 @@ python3 calibration/summarize.py calibration/runs/svcs-concurrent-aget
 ## Limitations
 
 - The difficulty target (pass@1 below 40%) is unproven.
-- Harbor 0.28 loads both packages, but a complete `harbor run` has not succeeded: the development machine's rootless podman setup doesn't support it.
+- Harbor's enforcement of the network policies wasn't exercised, because the development machine can't start its network helper. See [qc/harbor](qc/harbor/README.md).
 - Style and design quality aren't graded; see D22 in the design decisions.
 
 ## Time spent

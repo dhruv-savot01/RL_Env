@@ -90,8 +90,8 @@
             "passed": 4,
             "expected": 9,
             "problems": {
-              "test_compatibility::test_factory_runs_in_task_of_caller[False]": "AssertionError: assert [<Task pendin...ents.py:181]>] == [<Task finish...ff4a8099e80>>]",
-              "test_compatibility::test_factory_runs_in_task_of_caller[True]": "AssertionError: assert [<Task pendin...ents.py:181]>] == [<Task finish...ff4a80ed6d0>>]",
+              "test_compatibility::test_factory_runs_in_task_of_caller[False]": "AssertionError: assert [<Task pendin...ents.py:181]>] == [<Task finish...f5f33e0de80>>]",
+              "test_compatibility::test_factory_runs_in_task_of_caller[True]": "AssertionError: assert [<Task pendin...ents.py:181]>] == [<Task finish...f5f33e416d0>>]",
               "test_compatibility::test_context_variables_are_visible_to_caller": "AssertionError: assert 'set by factory' == 'unset'",
               "test_compatibility::test_works_without_asyncio[False]": "RuntimeError: There is no current event loop in thread 'MainThread'.",
               "test_compatibility::test_works_without_asyncio[True]": "RuntimeError: There is no current event loop in thread 'MainThread'."

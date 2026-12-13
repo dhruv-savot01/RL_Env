@@ -2,7 +2,8 @@
 # Run the quality control matrix of one task and write tasks/<task-id>/qc/.
 #
 # Base and reference are graded REPEATS times (default: 3) to detect flaky
-# tests, every patch in qc/variants once. Each run uses fresh containers.
+# tests, every patch in qc/variants once. Each run uses fresh containers. Fails
+# if a score differs from qc/expected_scores.json.
 #
 # Usage: qc/run_qc.sh <task-id>
 set -euo pipefail
@@ -33,4 +34,5 @@ for patch in "$dir"/variants/*.patch; do
     grade "$(basename "$patch" .patch)" "$patch"
 done
 
-python3 "$repo/qc/summarize.py" "$dir/results" "$dir/RESULTS.md"
+python3 "$repo/qc/summarize.py" \
+    "$dir/results" "$dir/expected_scores.json" "$dir/RESULTS.md"
