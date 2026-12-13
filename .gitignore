@@ -225,3 +225,5 @@ __marimo__/
 # Raw solver transcripts contain session metadata
 calibration/runs/**/transcript.jsonl
 calibration/runs/**/stderr.log
+# The log of the proxy is evidence for the isolation
+!calibration/runs/**/network.log

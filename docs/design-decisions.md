@@ -180,7 +180,7 @@ Every attempt runs in a new container without network. A proxy outside of the co
 
 ### D29. Same conditions for all attempts
 
-Same image, instruction, model, effort, tools, and time limit. The exact command is in `calibration/run_attempt.sh`.
+Same image, instruction, model, effort, tools, and time limit. The exact command is in `calibration/run_attempt.sh`. `calibration/run_batch.sh` runs two attempts at a time and stops if the API cuts one off, because the first batch of five parallel attempts hit the usage limit of the account.
 
 ### D30. Valid and invalid attempts
 
@@ -190,9 +190,18 @@ An attempt is valid if the agent stopped on its own accord or used up its 60 min
 
 The rubric and the hidden tests are not tightened to reject solutions that were seen in calibration. If a task turned out to be too easy, the remedy would be more realistic scope followed by new attempts.
 
+### D32. Successes are reviewed as well
+
+The source changes of every passing patch were reviewed, and the commands in every transcript were searched for access to the solution or the hidden tests. A pass rate only means something if the passes are deserved. All five were.
+
+### D33. A missed target is reported, not hidden
+
+Task 1 turned out to be too easy for the tested model. Making the tests stricter until attempts fail would turn a fair task into an unfair one, so the result stays as it is. The lesson for the next task: a fair instruction that lists every difficult interaction also removes the work of finding them. Difficulty has to come from code that must be explored.
+
 ## 9. Open points
 
-- **No pass rate yet.** Five attempts with Claude Opus 5.5 were started on Task 1. All five were stopped by the usage limit of the account after 9 to 12 turns (API error 429). According to D30 they are invalid, so pass@1 and pass@3 are unknown and the difficulty target is unproven.
+- **Task 1 misses the difficulty target.** Claude Opus 5.5 solved it in five of five valid attempts (pass@1 = 100%, target: below 40%). `calibration/ANALYSIS.md` explains why.
 - **Harbor's network policies weren't exercised.** Both tasks run end to end with Harbor 0.28 (reference: 1, no change: 0). The development machine can't start Harbor's network helper, so the network settings were removed from a temporary copy for these runs. See `qc/harbor/README.md`.
-- **Task 2 has not been attempted by a model.**
+- **Task 2 is a prototype in the sense of the brief.** Its grader and reference are validated, but no model has attempted it.
+- **One model only.** The solver and the author of the tasks are the same model, Claude Opus 5.5. Other models may do worse or better.
 

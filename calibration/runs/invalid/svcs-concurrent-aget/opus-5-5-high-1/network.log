@@ -1,0 +1,9 @@
+allow CONNECT api.anthropic.com:443
+allow CONNECT api.anthropic.com:443
+allow CONNECT api.anthropic.com:443
+allow CONNECT api.anthropic.com:443
+allow CONNECT api.anthropic.com:443
+allow CONNECT api.anthropic.com:443
+allow CONNECT api.anthropic.com:443
+allow CONNECT api.anthropic.com:443
+allow CONNECT api.anthropic.com:443

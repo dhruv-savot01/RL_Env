@@ -2,7 +2,7 @@
 
 Make cleanups reliable. The request is in [instruction.md](instruction.md).
 
-**Status:** grader and reference validated; not calibrated with models.
+**Status:** prototype. Grader and reference are validated, but no model has attempted it yet.
 
 ## Provenance
 

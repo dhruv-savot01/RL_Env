@@ -4,8 +4,8 @@ Two original tasks in the open-source project [svcs](https://github.com/hynek/sv
 
 | Task | Request | Grader and reference | Model calibration |
 |---|---|---|---|
-| [svcs-concurrent-aget](tasks/svcs-concurrent-aget) | Share services between concurrent `aget()` calls | validated | **pending** |
-| [svcs-reliable-cleanup](tasks/svcs-reliable-cleanup) | Run every cleanup, in the right order, even if interrupted | validated | not started |
+| [svcs-concurrent-aget](tasks/svcs-concurrent-aget) | Share services between concurrent `aget()` calls | validated | 5 of 5 solved: **misses the difficulty target** |
+| [svcs-reliable-cleanup](tasks/svcs-reliable-cleanup) | Run every cleanup, in the right order, even if interrupted | validated | none, therefore a **prototype** |
 
 All design decisions: [PDF](docs/design-decisions.pdf), [Markdown](docs/design-decisions.md).
 
@@ -31,25 +31,38 @@ For both tasks, the untouched base scores 0 and the reference 100 in three of th
 
 ## Model runs
 
-| model | effort | harness | started | valid (n) | successes (c) | pass@1 | pass@3 |
-|---|---|---|---|---|---|---|---|
-| claude-opus-5-5 | high | Claude Code 2.1.346 | 5 | 0 | - | unknown | unknown |
+Task 1, same conditions for every attempt: 60 minutes, no network except for the model API, web tools disabled.
 
-All five attempts on Task 1 were cut off by the account's usage limit (API error 429) after 9 to 12 turns. They are infrastructure failures, not failed solutions, so there is no pass rate and no failure analysis yet. To repeat them:
+| model | effort | harness | valid (n) | successes (c) | pass@1 = c/n | pass@3 | invalid |
+|---|---|---|---|---|---|---|---|
+| claude-opus-5-5 | high | Claude Code 2.1.346 | 5 | 5 | 100% | 100% | 5 |
+
+| run | reward | score | minutes | failed criteria |
+|---|---|---|---|---|
+| run-1 | 1 | 100 | 18.3 | none |
+| run-2 | 1 | 100 | 13.3 | none |
+| run-3 | 1 | 100 | 14.3 | none |
+| run-4 | 1 | 100 | 17.2 | none |
+| run-5 | 1 | 100 | 18.4 | none |
+
+**The task is too easy for this model; the target is a pass@1 below 40%.** The source changes of all five patches were reviewed and deserve their score. The [analysis](calibration/ANALYSIS.md) explains why the task is easy and why the tests were not made stricter in response. The invalid attempts are the first batch, which was cut off by the account's usage limit (API error 429).
+
+Evidence: [results](calibration/runs/svcs-concurrent-aget/RESULTS.md), and for every run a sanitized log (`log.md`), the submission, and the grading report.
+
+To run more attempts with a logged-in Claude Code and Python 3.11+:
 
 ```bash
-for i in 1 2 3 4 5; do
-    calibration/run_attempt.sh svcs-concurrent-aget claude-opus-5-5 high run-$i
-done
+calibration/run_batch.sh svcs-concurrent-aget claude-opus-5-5 high run-6 run-7
 python3 calibration/summarize.py calibration/runs/svcs-concurrent-aget
 ```
 
 ## Limitations
 
-- The difficulty target (pass@1 below 40%) is unproven.
+- Task 1 misses the difficulty target, and the difficulty of Task 2 is unknown.
+- Only one model was tested, and it is the same one that the tasks were written with.
 - Harbor's enforcement of the network policies wasn't exercised, because the development machine can't start its network helper. See [qc/harbor](qc/harbor/README.md).
 - Style and design quality aren't graded; see D22 in the design decisions.
 
 ## Time spent
 
-About 1 h 15 min of active work, without waiting times. Built with Claude Code (Claude Opus 5.5).
+About 1 h 55 min of active work, estimated from the timestamps of the session. Waiting for model runs is not included. Built with Claude Code (Claude Opus 5.5).

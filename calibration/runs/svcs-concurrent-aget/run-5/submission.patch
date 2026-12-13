@@ -1,0 +1,1219 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index fd6b7d2..73af0c4 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -22,6 +22,15 @@ You can find our backwards-compatibility policy [here](https://github.com/hynek/
+   [#195](https://github.com/hynek/svcs/pull/195)
+ 
+ 
++### Fixed
++
++- `svcs.Container.aget()` is now safe to call concurrently.
++  If multiple tasks ask a container for the same service at the same time -- for example, using `asyncio.gather()` -- its factory runs only once and they all get the same instance.
++  If the creation fails, all of them get the exception.
++
++  Services that depend on each other -- including circles that are only closed by concurrent calls -- now raise a `RecursionError` right away, instead of exhausting the recursion limit or hanging.
++
++
+ ## [26.2.0](https://github.com/hynek/svcs/compare/26.1.0...26.2.0) - 2026-08-24
+ 
+ ### Removed
+diff --git a/src/svcs/_core.py b/src/svcs/_core.py
+index f1626df..27015e9 100644
+--- a/src/svcs/_core.py
++++ b/src/svcs/_core.py
+@@ -6,8 +6,10 @@ from __future__ import annotations
+ 
+ 
+ # unittest.mock is only needed by get_pings().
+-__lazy_modules__ = ["unittest.mock"]
++# asyncio is only needed when concurrent Container.aget() calls have to wait.
++__lazy_modules__ = ["asyncio", "unittest.mock"]
+ 
++import asyncio
+ import inspect
+ import logging
+ import sys
+@@ -21,6 +23,7 @@ from contextlib import (
+     contextmanager,
+     suppress,
+ )
++from contextvars import ContextVar
+ from inspect import (
+     isasyncgenfunction,
+     isawaitable,
+@@ -561,6 +564,81 @@ def _takes_container(factory: Callable) -> bool:
+     )
+ 
+ 
++# What Container.aget() calls that wait for a creation get: the service and
++# None on success, None and the exception on failure, or just None if the
++# creating call went away (for example, because it was cancelled) and the
++# waiting calls have to try again.
++_Outcome: TypeAlias = tuple[object, BaseException | None] | None
++
++
++@attrs.define(eq=False)
++class _Creation:
++    """
++    A service that is being created by a call to :meth:`Container.aget`.
++
++    Attributes:
++        svc_type: The type of the service that is being created.
++
++        waiters: Futures of the ``aget()`` calls that wait for this creation.
++
++        dependencies:
++            What the ``aget()`` calls on behalf of this creation -- that is,
++            from its factory -- are busy with. Together, all dependencies
++            form a wait-for graph that is used to detect circular
++            dependencies.
++    """
++
++    svc_type: _ServiceType
++    waiters: set[asyncio.Future[_Outcome]] = attrs.Factory(set)
++    dependencies: set[_Dependency] = attrs.Factory(set)
++
++
++@attrs.define(eq=False)
++class _Dependency:
++    """
++    A call to :meth:`Container.aget` that is busy with *creation*.
++
++    If *waiter* is None, the call is running the creation itself, otherwise
++    it's waiting for it using *waiter*.
++    """
++
++    creation: _Creation
++    waiter: asyncio.Future[_Outcome] | None = None
++
++
++# The creation that the current Container.aget() call works on behalf of.
++# Tasks inherit it from the task that spawns them, so it also follows
++# factories that fan out.
++_current_creation: ContextVar[_Creation | None] = ContextVar(
++    "svcs_current_creation", default=None
++)
++
++
++def _find_dependency_path(
++    start: _Creation, goal: _Creation
++) -> list[_Dependency] | None:
++    """
++    Return the dependencies that lead from *start* to *goal*, or None if
++    *start* doesn't depend on *goal*.
++    """
++    stack: list[tuple[_Creation, list[_Dependency]]] = [(start, [])]
++    seen = set()
++    while stack:
++        creation, path = stack.pop()
++        if creation is goal:
++            return path
++
++        if creation in seen:
++            continue
++
++        seen.add(creation)
++        stack.extend(
++            (dep.creation, [*path, dep]) for dep in creation.dependencies
++        )
++
++    return None
++
++
+ T1 = TypeVar("T1")
+ T2 = TypeVar("T2")
+ T3 = TypeVar("T3")
+@@ -616,6 +694,9 @@ class Container:
+             AbstractContextManager | AbstractAsyncContextManager,
+         ]
+     ] = attrs.Factory(list)
++    _creations: dict[_ServiceType, _Creation] = attrs.field(
++        factory=dict, init=False, eq=False
++    )
+ 
+     def __repr__(self) -> str:
+         return (
+@@ -1159,43 +1240,163 @@ class Container:
+         Also works with synchronous services, so in an async application, just
+         use this.
+ 
+-        .. versionchanged:: 25.1.0
+-           Synchronous context managers are now entered/exited, too.
+-        """
+-        rv = []
+-        for svc_type in svc_types:
+-            cached, svc, rs = self._lookup(svc_type)
+-            if cached:
+-                rv.append(svc)
+-                continue
++        It's safe to call concurrently -- for example, from tasks that are
++        spawned using :func:`asyncio.gather`: if another call is already
++        creating a service, ``aget()`` waits for it and returns the same
++        instance. Factories run in the task of the call that creates the
++        service.
+ 
+-            if rs.enter and isinstance(svc, AbstractAsyncContextManager):
+-                self._on_close.append((rs, svc))
+-                svc = await svc.__aenter__()
+-            elif rs.enter and isinstance(svc, AbstractContextManager):
+-                self._on_close.append((rs, svc))
+-                svc = svc.__enter__()
+-            # _lookup() doesn't handle async factories, so we have to live with
+-            # some repetition.
+-            elif isawaitable(svc):
+-                # Execute the factory. Until now, we've only created the
+-                # awaitable.
+-                svc = await svc
+-
+-                # Factory returned a contextmanager.
+-                match svc:
+-                    case AbstractAsyncContextManager() if rs.enter:
+-                        self._on_close.append((rs, svc))
+-                        svc = await svc.__aenter__()
+-                    case AbstractContextManager() if rs.enter:
+-                        self._on_close.append((rs, svc))
+-                        svc = svc.__enter__()
++        Raises:
++            RecursionError: If services depend on each other.
+ 
+-            self._instantiated[svc_type] = (svc, rs)
++        .. versionchanged:: 25.1.0
++           Synchronous context managers are now entered/exited, too.
+ 
+-            rv.append(svc)
++        .. versionchanged:: 26.3.0
++           Concurrent calls for the same service now share it: its factory
++           runs only once and if it fails, all waiting calls get the
++           exception. Circular dependencies -- including those that are
++           closed by concurrent calls -- raise a :exc:`RecursionError` right
++           away.
++        """
++        rv = [await self._aget_one(svc_type) for svc_type in svc_types]
+ 
+         if len(rv) == 1:
+             return rv[0]
+ 
+         return rv
++
++    async def _aget_one(self, svc_type: _ServiceType) -> object:
++        """
++        Get *svc_type* from the cache, create it, or wait for the concurrent
++        call that's already creating it.
++        """
++        while True:
++            if cached_data := self._instantiated.get(svc_type):
++                return cached_data[0]
++
++            if (creation := self._creations.get(svc_type)) is None:
++                return await self._acreate(svc_type)
++
++            outcome = await self._await_creation(creation)
++            if outcome is not None:
++                svc, exc = outcome
++                if exc is not None:
++                    raise exc
++
++                return svc
++
++            # The creating call went away without a result, so we try again.
++
++    async def _acreate(self, svc_type: _ServiceType) -> object:
++        """
++        Create *svc_type* in the current task and share the outcome with the
++        calls that have been waiting for it.
++        """
++        creation = _Creation(svc_type)
++        self._creations[svc_type] = creation
++        if (parent := _current_creation.get()) is not None:
++            dep = _Dependency(creation)
++            parent.dependencies.add(dep)
++        token = _current_creation.set(creation)
++
++        # If the creation is interrupted by a BaseException like
++        # asyncio.CancelledError, the outcome remains None and the waiting
++        # calls try again.
++        outcome: _Outcome = None
++        try:
++            svc = await self._ainstantiate(svc_type)
++            outcome = (svc, None)
++        except Exception as e:
++            outcome = (None, e)
++            raise
++        finally:
++            _current_creation.reset(token)
++            if parent is not None:
++                parent.dependencies.discard(dep)
++            del self._creations[svc_type]
++
++            for waiter in creation.waiters:
++                # Waiters whose calls have been cancelled are done already.
++                if not waiter.done():
++                    waiter.set_result(outcome)
++
++            # Like `except ... as e`, don't keep a reference cycle between the
++            # exception's traceback and this frame.
++            del outcome
++
++        return svc
++
++    async def _await_creation(self, creation: _Creation) -> _Outcome:
++        """
++        Wait for *creation*, which is run by another call.
++
++        Raises:
++            RecursionError:
++                If waiting would close a circle of calls that wait for each
++                other. All other waiting calls in the circle raise, too.
++        """
++        parent = _current_creation.get()
++        if (
++            parent is not None
++            and (path := _find_dependency_path(creation, parent)) is not None
++        ):
++            # The path leads from creation to parent, which needs creation.
++            circle = " -> ".join(
++                _full_name(c.svc_type)
++                for c in (creation, *(dep.creation for dep in path), creation)
++            )
++            msg = f"Circular dependency: {circle}."
++            for dep in path:
++                if dep.waiter is not None and not dep.waiter.done():
++                    dep.waiter.set_result((None, RecursionError(msg)))
++
++            raise RecursionError(msg)
++
++        waiter: asyncio.Future[_Outcome] = (
++            asyncio.get_running_loop().create_future()
++        )
++        creation.waiters.add(waiter)
++        if parent is not None:
++            dep = _Dependency(creation, waiter)
++            parent.dependencies.add(dep)
++
++        try:
++            return await waiter
++        finally:
++            creation.waiters.discard(waiter)
++            if parent is not None:
++                parent.dependencies.discard(dep)
++
++    async def _ainstantiate(self, svc_type: _ServiceType) -> object:
++        """
++        Instantiate *svc_type* using its factory, enter it if necessary, and
++        cache it.
++        """
++        _, svc, rs = self._lookup(svc_type)
++
++        if rs.enter and isinstance(svc, AbstractAsyncContextManager):
++            self._on_close.append((rs, svc))
++            svc = await svc.__aenter__()
++        elif rs.enter and isinstance(svc, AbstractContextManager):
++            self._on_close.append((rs, svc))
++            svc = svc.__enter__()
++        # _lookup() doesn't handle async factories, so we have to live with
++        # some repetition.
++        elif isawaitable(svc):
++            # Execute the factory. Until now, we've only created the
++            # awaitable.
++            svc = await svc
++
++            # Factory returned a contextmanager.
++            match svc:
++                case AbstractAsyncContextManager() if rs.enter:
++                    self._on_close.append((rs, svc))
++                    svc = await svc.__aenter__()
++                case AbstractContextManager() if rs.enter:
++                    self._on_close.append((rs, svc))
++                    svc = svc.__enter__()
++
++        self._instantiated[svc_type] = (svc, rs)
++
++        return svc
+diff --git a/tests/test_concurrency.py b/tests/test_concurrency.py
+new file mode 100644
+index 0000000..e25f353
+--- /dev/null
++++ b/tests/test_concurrency.py
+@@ -0,0 +1,881 @@
++# SPDX-FileCopyrightText: 2023 Hynek Schlawack <hs@ox.cx>
++#
++# SPDX-License-Identifier: MIT
++
++"""
++Tests for concurrent calls to svcs.Container.aget().
++"""
++
++import asyncio
++import contextvars
++import re
++import types
++
++from contextlib import asynccontextmanager, contextmanager
++
++import pytest
++
++import svcs
++
++from .ifaces import AnotherService, Service, YetAnotherService
++
++
++async def settle():
++    """
++    Give all runnable tasks plenty of opportunities to make progress.
++    """
++    for _ in range(20):
++        await asyncio.sleep(0)
++
++
++async def gather(*aws):
++    """
++    Like asyncio.gather(*aws, return_exceptions=True), but never hangs.
++    """
++    return await asyncio.wait_for(
++        asyncio.gather(*aws, return_exceptions=True), timeout=5
++    )
++
++
++def circle(*svc_types):
++    """
++    Return the message of the RecursionError for *svc_types*.
++    """
++    names = " -> ".join(f"{t.__module__}.{t.__qualname__}" for t in svc_types)
++
++    return f"Circular dependency: {names}."
++
++
++class Recorder:
++    """
++    Records how often services have been created and cleaned up.
++    """
++
++    def __init__(self):
++        self.created = []
++        self.cleanups = 0
++
++    def create(self):
++        svc = Service()
++        self.created.append(svc)
++        return svc
++
++    def clean_up(self):
++        self.cleanups += 1
++
++
++def make_async_function(rec):
++    async def factory():
++        await asyncio.sleep(0)
++        return rec.create()
++
++    return factory
++
++
++def make_async_function_with_container(rec):
++    async def factory(svcs_container):
++        await asyncio.sleep(0)
++        return rec.create()
++
++    return factory
++
++
++def make_async_generator(rec):
++    async def factory():
++        await asyncio.sleep(0)
++        yield rec.create()
++        rec.clean_up()
++
++    return factory
++
++
++def make_async_function_returning_async_cm(rec):
++    @asynccontextmanager
++    async def cm():
++        await asyncio.sleep(0)
++        yield rec.create()
++        rec.clean_up()
++
++    async def factory():
++        await asyncio.sleep(0)
++        return cm()
++
++    return factory
++
++
++def make_async_function_returning_sync_cm(rec):
++    @contextmanager
++    def cm():
++        yield rec.create()
++        rec.clean_up()
++
++    async def factory():
++        await asyncio.sleep(0)
++        return cm()
++
++    return factory
++
++
++def make_sync_function_returning_async_cm(rec):
++    @asynccontextmanager
++    async def cm():
++        await asyncio.sleep(0)
++        yield rec.create()
++        rec.clean_up()
++
++    def factory():
++        return cm()
++
++    return factory
++
++
++def make_sync_function_returning_awaitable(rec):
++    async def create():
++        await asyncio.sleep(0)
++        return rec.create()
++
++    def factory():
++        return create()
++
++    return factory
++
++
++# Factory makers and how many cleanups their services have.
++ALL_ASYNC_FACTORY_KINDS = [
++    (make_async_function, 0),
++    (make_async_function_with_container, 0),
++    (make_async_generator, 1),
++    (make_async_function_returning_async_cm, 1),
++    (make_async_function_returning_sync_cm, 1),
++    (make_sync_function_returning_async_cm, 1),
++    (make_sync_function_returning_awaitable, 0),
++]
++
++
++@pytest.mark.asyncio
++class TestSharing:
++    @pytest.mark.parametrize(
++        ("make_factory", "cleanups"), ALL_ASYNC_FACTORY_KINDS
++    )
++    async def test_one_creation(
++        self, registry, container, make_factory, cleanups
++    ):
++        """
++        Concurrent calls for the same service run its factory once, get the
++        same instance, and it's cleaned up once.
++        """
++        rec = Recorder()
++        registry.register_factory(Service, make_factory(rec))
++
++        rvs = await gather(*(container.aget(Service) for _ in range(5)))
++
++        assert 1 == len(rec.created)
++        assert all(svc is rec.created[0] for svc in rvs)
++
++        await container.aclose()
++
++        assert cleanups == rec.cleanups
++
++    async def test_cleaned_up_once(self, registry, container):
++        """
++        A shared service with a cleanup is cleaned up exactly once.
++        """
++        rec = Recorder()
++        registry.register_factory(Service, make_async_generator(rec))
++
++        async with container:
++            await gather(container.aget(Service), container.aget(Service))
++
++        assert 1 == rec.cleanups
++
++    async def test_local_factory(self, registry, container):
++        """
++        Services from container-local factories are shared too, and they take
++        precedence over the global registry.
++        """
++        rec = Recorder()
++        registry.register_factory(Service, Service)
++        container.register_local_factory(Service, make_async_generator(rec))
++
++        async with container:
++            svc1, svc2 = await gather(
++                container.aget(Service), container.aget(Service)
++            )
++
++        assert [svc1] == rec.created
++        assert svc1 is svc2
++        assert 1 == rec.cleanups
++
++    async def test_shared_dependency(self, registry, container):
++        """
++        A service that is acquired concurrently by the factories of other
++        services is created once.
++        """
++        rec = Recorder()
++        registry.register_factory(Service, make_async_generator(rec))
++
++        async def another_factory(svcs_container):
++            return AnotherService(), await svcs_container.aget(Service)
++
++        async def yet_another_factory(svcs_container):
++            return YetAnotherService(), await svcs_container.aget(Service)
++
++        registry.register_factory(AnotherService, another_factory)
++        registry.register_factory(YetAnotherService, yet_another_factory)
++
++        async with container:
++            (_, svc1), (_, svc2) = await gather(
++                container.aget(AnotherService),
++                container.aget(YetAnotherService),
++            )
++
++        assert [svc1] == rec.created
++        assert svc1 is svc2
++        assert 1 == rec.cleanups
++
++    async def test_shared_dependency_aautowire(self, registry, container):
++        """
++        Factories created by svcs.aautowire() share dependencies, too.
++        """
++        rec = Recorder()
++        registry.register_factory(Service, make_async_function(rec))
++
++        def make_another(svc: Service) -> AnotherService:
++            return AnotherService()
++
++        def make_yet_another(svc: Service) -> YetAnotherService:
++            return YetAnotherService()
++
++        registry.register_factory(AnotherService, svcs.aautowire(make_another))
++        registry.register_factory(
++            YetAnotherService, svcs.aautowire(make_yet_another)
++        )
++
++        await gather(
++            container.aget(AnotherService),
++            container.aget(YetAnotherService),
++            container.aget(Service),
++        )
++
++        assert 1 == len(rec.created)
++
++    async def test_multiple_types(self, registry, container):
++        """
++        aget() with multiple types shares each of them with concurrent calls.
++        """
++        rec = Recorder()
++        another_rec = Recorder()
++        registry.register_factory(Service, make_async_function(rec))
++        registry.register_factory(
++            AnotherService, make_async_generator(another_rec)
++        )
++
++        (svc1, another1), (another2, svc2) = await gather(
++            container.aget(Service, AnotherService),
++            container.aget(AnotherService, Service),
++        )
++
++        assert [svc1] == rec.created
++        assert [another1] == another_rec.created
++        assert svc1 is svc2
++        assert another1 is another2
++
++        await container.aclose()
++
++    async def test_factory_runs_in_task_of_caller(self, registry, container):
++        """
++        The factory runs in the task of the call that creates the service, so
++        context variables that it sets are visible to that call.
++        """
++        var = contextvars.ContextVar("var", default=None)
++        factory_tasks = []
++
++        async def factory():
++            factory_tasks.append(asyncio.current_task())
++            var.set("set by factory")
++            await asyncio.sleep(0)
++            return Service()
++
++        registry.register_factory(Service, factory)
++
++        async def get():
++            svc = await container.aget(Service)
++            return asyncio.current_task(), var.get(), svc
++
++        (task1, var1, svc1), (_, var2, svc2) = await gather(get(), get())
++
++        assert [task1] == factory_tasks
++        assert "set by factory" == var1
++        assert None is var2
++        assert svc1 is svc2
++
++
++@pytest.mark.asyncio
++class TestFailures:
++    async def test_waiters_get_exception(self, registry, container):
++        """
++        If the creation fails, all waiting calls get the exception without
++        running the factory again. The next call tries again.
++        """
++        calls = 0
++        exc = ValueError("boom")
++
++        async def factory():
++            nonlocal calls
++            calls += 1
++            await asyncio.sleep(0)
++            if calls == 1:
++                raise exc
++
++            return Service()
++
++        registry.register_factory(Service, factory)
++
++        rvs = await gather(*(container.aget(Service) for _ in range(3)))
++
++        assert [exc, exc, exc] == rvs
++        assert all(rv is exc for rv in rvs)
++        assert 1 == calls
++
++        svc = await container.aget(Service)
++
++        assert isinstance(svc, Service)
++        assert 2 == calls
++        assert svc is await container.aget(Service)
++
++    async def test_failure_of_dependency(self, registry, container):
++        """
++        If a shared dependency fails, all services that need it fail.
++        """
++
++        async def factory():
++            await asyncio.sleep(0)
++            raise ValueError
++
++        async def another_factory(svcs_container):
++            await svcs_container.aget(Service)
++
++        async def yet_another_factory(svcs_container):
++            await svcs_container.aget(Service)
++
++        registry.register_factory(Service, factory)
++        registry.register_factory(AnotherService, another_factory)
++        registry.register_factory(YetAnotherService, yet_another_factory)
++
++        rv1, rv2 = await gather(
++            container.aget(AnotherService), container.aget(YetAnotherService)
++        )
++
++        assert isinstance(rv1, ValueError)
++        assert rv1 is rv2
++        assert not container._creations
++        assert AnotherService not in container
++        assert YetAnotherService not in container
++
++
++@pytest.mark.asyncio
++class TestCancellation:
++    async def test_cancel_creator(self, registry, container):
++        """
++        If the call that creates a service is cancelled, the waiting calls
++        still get a working service.
++        """
++        rec = Recorder()
++        started = asyncio.Event()
++
++        async def factory():
++            if not started.is_set():
++                started.set()
++                await asyncio.Event().wait()  # never finishes
++
++            await asyncio.sleep(0)
++            yield rec.create()
++            rec.clean_up()
++
++        registry.register_factory(Service, factory)
++
++        creator = asyncio.create_task(container.aget(Service))
++        await started.wait()
++        waiters = [
++            asyncio.create_task(container.aget(Service)) for _ in range(3)
++        ]
++        await settle()
++        creator.cancel()
++
++        rvs = await gather(*waiters)
++
++        assert creator.cancelled()
++        assert 1 == len(rec.created)
++        assert all(svc is rec.created[0] for svc in rvs)
++
++        await container.aclose()
++
++        assert 1 == rec.cleanups
++
++    async def test_cancel_creator_fast_retry(self, registry, container):
++        """
++        If the creating call is cancelled and one of the waiting calls creates
++        the service before the others get to run, they use it, too.
++        """
++        rec = Recorder()
++        started = asyncio.Event()
++
++        async def factory():
++            if not started.is_set():
++                started.set()
++                await asyncio.Event().wait()  # never finishes
++
++            return rec.create()
++
++        registry.register_factory(Service, factory)
++
++        creator = asyncio.create_task(container.aget(Service))
++        await started.wait()
++        waiters = [
++            asyncio.create_task(container.aget(Service)) for _ in range(3)
++        ]
++        await settle()
++        creator.cancel()
++
++        rvs = await gather(*waiters)
++
++        assert 1 == len(rec.created)
++        assert all(svc is rec.created[0] for svc in rvs)
++
++    async def test_cancel_waiter(self, registry, container):
++        """
++        Cancelling a waiting call doesn't affect the creating call or other
++        waiting calls.
++        """
++        rec = Recorder()
++        go = asyncio.Event()
++
++        async def factory():
++            await go.wait()
++            return rec.create()
++
++        registry.register_factory(Service, factory)
++
++        creator = asyncio.create_task(container.aget(Service))
++        cancelled = asyncio.create_task(container.aget(Service))
++        waiter = asyncio.create_task(container.aget(Service))
++        await settle()
++        cancelled.cancel()
++        await settle()
++        go.set()
++
++        svc1, svc2, exc = await gather(creator, waiter, cancelled)
++
++        assert isinstance(exc, asyncio.CancelledError)
++        assert [svc1] == rec.created
++        assert svc1 is svc2
++
++    async def test_cancel_waiter_while_finishing(self, registry, container):
++        """
++        If a waiting call is cancelled just as the creation finishes, the
++        cancellation wins and the creating call isn't affected.
++        """
++        rec = Recorder()
++        go = asyncio.Event()
++
++        async def factory():
++            await go.wait()
++            return rec.create()
++
++        registry.register_factory(Service, factory)
++
++        creator = asyncio.create_task(container.aget(Service))
++        waiter = asyncio.create_task(container.aget(Service))
++        await settle()
++        # The creator is woken up before the cancelled waiter gets to run.
++        go.set()
++        waiter.cancel()
++
++        svc, exc = await gather(creator, waiter)
++
++        assert isinstance(exc, asyncio.CancelledError)
++        assert [svc] == rec.created
++        assert svc is await container.aget(Service)
++
++    async def test_cancel_all(self, registry, container):
++        """
++        If all calls are cancelled, nothing keeps running and the container
++        remains usable.
++        """
++        rec = Recorder()
++        started = asyncio.Event()
++
++        async def factory():
++            if not started.is_set():
++                started.set()
++                await asyncio.Event().wait()  # never finishes
++
++            return rec.create()
++
++        registry.register_factory(Service, factory)
++
++        tasks = [
++            asyncio.create_task(container.aget(Service)) for _ in range(3)
++        ]
++        await settle()
++        for t in tasks:
++            t.cancel()
++
++        rvs = await gather(*tasks)
++
++        assert all(isinstance(rv, asyncio.CancelledError) for rv in rvs)
++        assert {asyncio.current_task()} == asyncio.all_tasks()
++        assert [] == rec.created
++        assert Service not in container
++        assert not container._creations
++
++        svc = await container.aget(Service)
++
++        assert [svc] == rec.created
++
++
++@pytest.mark.asyncio
++class TestIndependence:
++    async def test_slow_service_does_not_block(self, registry, container):
++        """
++        While a service is being created, other services -- whether already
++        created or not -- can be acquired without waiting for it.
++        """
++        go = asyncio.Event()
++
++        async def slow_factory():
++            await go.wait()
++            return Service()
++
++        async def another_factory():
++            await asyncio.sleep(0)
++            return AnotherService()
++
++        registry.register_factory(Service, slow_factory)
++        registry.register_factory(AnotherService, another_factory)
++        registry.register_value(YetAnotherService, YetAnotherService())
++
++        yet_another = await container.aget(YetAnotherService)
++        slow = asyncio.create_task(container.aget(Service))
++        waiter = asyncio.create_task(container.aget(Service))
++        await settle()
++
++        assert isinstance(
++            await asyncio.wait_for(container.aget(AnotherService), 5),
++            AnotherService,
++        )
++        assert yet_another is await asyncio.wait_for(
++            container.aget(YetAnotherService), 5
++        )
++        assert not slow.done()
++        assert not waiter.done()
++
++        go.set()
++        svc1, svc2 = await gather(slow, waiter)
++
++        assert svc1 is svc2
++
++
++class A:
++    pass
++
++
++class B:
++    pass
++
++
++class C:
++    pass
++
++
++class D:
++    pass
++
++
++class E:
++    pass
++
++
++@pytest.mark.asyncio
++class TestCircularDependencies:
++    async def test_self(self, registry, container):
++        """
++        A service that needs itself raises a RecursionError.
++        """
++
++        async def factory(svcs_container):
++            await svcs_container.aget(A)
++
++        registry.register_factory(A, factory)
++
++        with pytest.raises(RecursionError, match=re.escape(circle(A, A))):
++            await asyncio.wait_for(container.aget(A), 5)
++
++        assert not container._creations
++
++    async def test_sequential(self, registry, container):
++        """
++        Services that need each other raise a RecursionError.
++        """
++
++        async def a_factory(svcs_container):
++            await svcs_container.aget(B)
++
++        async def b_factory(svcs_container):
++            await svcs_container.aget(A)
++
++        registry.register_factory(A, a_factory)
++        registry.register_factory(B, b_factory)
++
++        with pytest.raises(RecursionError, match=re.escape(circle(A, B, A))):
++            await asyncio.wait_for(container.aget(A), 5)
++
++        assert not container._creations
++
++    async def test_concurrent(self, registry, container):
++        """
++        If one task creates A, which needs B, while another task creates B,
++        which needs A, both calls raise a RecursionError instead of hanging.
++        """
++        a_started = asyncio.Event()
++        b_started = asyncio.Event()
++
++        async def a_factory(svcs_container):
++            a_started.set()
++            await b_started.wait()
++            await svcs_container.aget(B)
++
++        async def b_factory(svcs_container):
++            b_started.set()
++            await a_started.wait()
++            await svcs_container.aget(A)
++
++        registry.register_factory(A, a_factory)
++        registry.register_factory(B, b_factory)
++
++        rv1, rv2 = await gather(container.aget(A), container.aget(B))
++
++        assert isinstance(rv1, RecursionError)
++        assert isinstance(rv2, RecursionError)
++        assert not container._creations
++
++    async def test_concurrent_swallowed(self, registry, container):
++        """
++        All calls in a circle raise, even if the factory of the call that
++        detects the circle swallows the exception.
++        """
++        a_started = asyncio.Event()
++        b_started = asyncio.Event()
++        errors = []
++
++        async def a_factory(svcs_container):
++            a_started.set()
++            await b_started.wait()
++            try:
++                await svcs_container.aget(B)
++            except RecursionError as e:
++                errors.append(e)
++
++            return A()
++
++        async def b_factory(svcs_container):
++            b_started.set()
++            await a_started.wait()
++            await svcs_container.aget(A)
++
++        registry.register_factory(A, a_factory)
++        registry.register_factory(B, b_factory)
++
++        a, exc = await gather(container.aget(A), container.aget(B))
++
++        assert isinstance(a, A)
++        assert isinstance(exc, RecursionError)
++        assert 1 == len(errors)
++
++    async def test_concurrent_indirect(self, registry, container):
++        """
++        Circles are detected across services that are created on behalf of
++        others.
++        """
++        x_started = asyncio.Event()
++        b_started = asyncio.Event()
++
++        async def a_factory(svcs_container):
++            await svcs_container.aget(C)
++
++        async def c_factory(svcs_container):
++            x_started.set()
++            await b_started.wait()
++            await svcs_container.aget(B)
++
++        async def b_factory(svcs_container):
++            b_started.set()
++            await x_started.wait()
++            await svcs_container.aget(A)
++
++        registry.register_factory(A, a_factory)
++        registry.register_factory(B, b_factory)
++        registry.register_factory(C, c_factory)
++
++        rv1, rv2 = await gather(container.aget(A), container.aget(B))
++
++        assert isinstance(rv1, RecursionError)
++        assert isinstance(rv2, RecursionError)
++        assert circle(B, A, C, B) == str(rv1)
++        assert not container._creations
++
++    async def test_fan_out(self, registry, container):
++        """
++        Circles are detected even if a factory acquires its dependencies in
++        tasks of its own.
++        """
++        a_calls = 0
++
++        async def a_factory(svcs_container):
++            nonlocal a_calls
++            a_calls += 1
++            if a_calls > 1:
++                # Without circle detection, we'd spawn tasks forever.
++                pytest.fail("A's factory ran twice.")
++
++            await asyncio.gather(
++                svcs_container.aget(B), svcs_container.aget(C)
++            )
++
++        async def b_factory(svcs_container):
++            await asyncio.sleep(0)
++            return B()
++
++        async def c_factory(svcs_container):
++            await asyncio.sleep(0)
++            await svcs_container.aget(A)
++
++        registry.register_factory(A, a_factory)
++        registry.register_factory(B, b_factory)
++        registry.register_factory(C, c_factory)
++
++        (rv,) = await gather(container.aget(A))
++
++        assert isinstance(rv, RecursionError)
++        assert 1 == a_calls
++
++    async def test_shared_dependencies(self, registry, container):
++        """
++        Services that merely share dependencies -- even while they are being
++        created concurrently -- are not circular.
++        """
++        go = asyncio.Event()
++        rec = Recorder()
++
++        async def a_factory(svcs_container):
++            b, c = await asyncio.gather(
++                svcs_container.aget(B), svcs_container.aget(C)
++            )
++            return A(), b, c
++
++        async def b_factory(svcs_container):
++            return B(), await svcs_container.aget(D)
++
++        async def c_factory(svcs_container):
++            return C(), await svcs_container.aget(D)
++
++        async def d_factory():
++            await go.wait()
++            return rec.create()
++
++        async def e_factory(svcs_container):
++            return E(), await svcs_container.aget(A)
++
++        registry.register_factory(A, a_factory)
++        registry.register_factory(B, b_factory)
++        registry.register_factory(C, c_factory)
++        registry.register_factory(D, d_factory)
++        registry.register_factory(E, e_factory)
++
++        a_task = asyncio.create_task(container.aget(A))
++        await settle()
++        e_task = asyncio.create_task(container.aget(E))
++        await settle()
++        go.set()
++
++        a, (_, a2) = await gather(a_task, e_task)
++        (_, (_, d1), (_, d2)) = a
++
++        assert a is a2
++        assert [d1] == rec.created
++        assert d1 is d2
++
++
++class TestWithoutEventLoop:
++    """
++    Without concurrent calls, aget() doesn't need an asyncio event loop.
++    """
++
++    @staticmethod
++    def run(coro):
++        """
++        Run *coro* like a foreign event loop would and return its result.
++        """
++        traps = 0
++        try:
++            while True:
++                assert "trap" == coro.send(None)
++                traps += 1
++        except StopIteration as e:
++            return e.value, traps
++
++    @staticmethod
++    @types.coroutine
++    def trap():
++        """
++        Suspend like a coroutine would that is waiting for a foreign event
++        loop.
++        """
++        yield "trap"
++
++    def test_aget(self, registry, container):
++        """
++        Async factories that depend on each other work without asyncio.
++        """
++
++        async def factory():
++            await self.trap()
++            yield Service()
++
++        async def another_factory(svcs_container):
++            await self.trap()
++            return AnotherService(), await svcs_container.aget(Service)
++
++        registry.register_factory(Service, factory)
++        registry.register_factory(AnotherService, another_factory)
++
++        with pytest.raises(RuntimeError):
++            asyncio.get_running_loop()
++
++        (another, svc), traps = self.run(container.aget(AnotherService))
++
++        assert isinstance(another, AnotherService)
++        assert 2 == traps
++        assert (svc, 0) == self.run(container.aget(Service))
++
++        self.run(container.aclose())
++
++    def test_circular(self, registry, container):
++        """
++        Circular dependencies raise a RecursionError without asyncio, too.
++        """
++
++        async def a_factory(svcs_container):
++            await self.trap()
++            await svcs_container.aget(B)
++
++        async def b_factory(svcs_container):
++            await svcs_container.aget(A)
++
++        registry.register_factory(A, a_factory)
++        registry.register_factory(B, b_factory)
++
++        with pytest.raises(RecursionError, match=re.escape(circle(A, B, A))):
++            self.run(container.aget(A))
++
++        assert not container._creations

@@ -2,7 +2,7 @@
 
 Make `Container.aget()` safe to call concurrently. The request is in [instruction.md](instruction.md).
 
-**Status:** grader and reference validated; not calibrated with models.
+**Status:** grader and reference validated. Claude Opus 5.5 solved it in 5 of 5 attempts, so it misses the difficulty target; see the [analysis](../../calibration/ANALYSIS.md).
 
 ## Provenance
 
