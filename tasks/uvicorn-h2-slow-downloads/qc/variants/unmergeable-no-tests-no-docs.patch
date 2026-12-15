@@ -1,0 +1,127 @@
+diff --git a/uvicorn/protocols/http/zttp_h2_impl.py b/uvicorn/protocols/http/zttp_h2_impl.py
+index 571831e..f56eec5 100644
+--- a/uvicorn/protocols/http/zttp_h2_impl.py
++++ b/uvicorn/protocols/http/zttp_h2_impl.py
+@@ -121,6 +121,7 @@ class ZttpH2Protocol(asyncio.Protocol):
+             if not cycle.response_complete:
+                 cycle.disconnected = True
+             cycle.message_event.set()
++            cycle.window_event.set()
+         if self.flow is not None:
+             self.flow.resume_writing()
+         if exc is None:
+@@ -153,6 +154,7 @@ class ZttpH2Protocol(asyncio.Protocol):
+ 
+         self.flush()
+         # WINDOW_UPDATE may have drained the queue.
++        self.release_streams_waiting_for_window()
+         self.handle_idle()
+ 
+     def flush(self) -> None:
+@@ -256,6 +258,7 @@ class ZttpH2Protocol(asyncio.Protocol):
+             message_event=asyncio.Event(),
+             on_response=self.on_response_complete,
+             resume_reading=self.resume_reading_if_idle,
++            on_waiting_for_window=self.handle_idle,
+         )
+         self.cycles[event.stream_id] = cycle
+         if event.end_stream:
+@@ -277,12 +280,20 @@ class ZttpH2Protocol(asyncio.Protocol):
+         if not cycle.response_complete:
+             cycle.disconnected = True
+             cycle.message_event.set()
++            cycle.window_event.set()
+             # Wake the sends parked in `drain`; streams still open park again.
+             if self.flow.write_paused:
+                 self.flow.resume_writing()
+                 self.flow.pause_writing()
+         self.on_stream_closed()
+ 
++    def release_streams_waiting_for_window(self) -> None:
++        """Let sends parked in `wait_for_window` continue once the client accepted enough of their response."""
++        for cycle in self.cycles.values():
++            if cycle.waiting_for_window and cycle.pending_bytes() <= HIGH_WATER_LIMIT:
++                cycle.waiting_for_window = False
++                cycle.window_event.set()
++
+     def resume_reading_if_idle(self) -> None:
+         """Resume reads only if no stream is over the body buffer high-water
+         mark; otherwise a slow stream's buffer would keep growing while a fast
+@@ -317,12 +328,15 @@ class ZttpH2Protocol(asyncio.Protocol):
+ 
+         Keep-alive also runs while response bytes wait for flow-control credit, during
+         shutdown too, so a peer that stops granting credit is closed once it has been
+-        silent that long.
++        silent that long. That includes streams whose app is waiting for credit: the
++        connection only counts as busy while some app is still working on its own.
+         """
+         # With an eager task factory an app can finish mid-batch, before a later frame opens a stream or queues a reply.
+-        if self.handling_events or self.cycles or self.transport.is_closing():
++        if self.handling_events or self.transport.is_closing():
+             return
+-        if (self.shutdown_requested or self.draining) and not self.conn.has_pending_send():
++        if any(not cycle.waiting_for_window for cycle in self.cycles.values()):
++            return
++        if (self.shutdown_requested or self.draining) and not self.cycles and not self.conn.has_pending_send():
+             self._close_connection()
+         elif self.timeout_keep_alive_task is None:
+             self.timeout_keep_alive_task = self.loop.call_later(
+@@ -381,6 +395,11 @@ class ZttpH2Protocol(asyncio.Protocol):
+         Called on a keep-alive connection if no new data is received after a short
+         delay.
+         """
++        # Apps waiting for flow-control credit will never get it now.
++        for cycle in self.cycles.values():
++            cycle.disconnected = True
++            cycle.message_event.set()
++            cycle.window_event.set()
+         self._close_connection()
+ 
+ 
+@@ -399,6 +418,7 @@ class RequestResponseCycle:
+         message_event: asyncio.Event,
+         on_response: Callable[[int], None],
+         resume_reading: Callable[[], None],
++        on_waiting_for_window: Callable[[], None],
+     ) -> None:
+         self.scope = scope
+         self.conn = conn
+@@ -412,9 +432,12 @@ class RequestResponseCycle:
+         self.message_event = message_event
+         self.on_response = on_response
+         self.resume_reading = resume_reading
++        self.on_waiting_for_window = on_waiting_for_window
+ 
+         # Connection state
+         self.disconnected = False
++        self.waiting_for_window = False
++        self.window_event = asyncio.Event()
+ 
+         # Request state
+         self.body = bytearray()
+@@ -481,10 +504,25 @@ class RequestResponseCycle:
+         }
+         await self.send(response_body_event)
+ 
++    def pending_bytes(self) -> int:
++        """Response bytes of this stream that zttp holds until the client grants flow-control credit."""
++        return self.stream.pending_bytes or 0
++
++    async def wait_for_window(self) -> None:
++        """Hold the app back while more than `HIGH_WATER_LIMIT` bytes of its response wait for credit,
++        so a client that reads slowly cannot make the server buffer the whole response."""
++        while not self.disconnected and self.pending_bytes() > HIGH_WATER_LIMIT:
++            self.waiting_for_window = True
++            self.window_event.clear()
++            self.on_waiting_for_window()
++            await self.window_event.wait()
++        self.waiting_for_window = False
++
+     # ASGI interface
+     async def send(self, message: ASGISendEvent) -> None:
+         while self.flow.write_paused and not self.disconnected:
+             await self.flow.drain()
++        await self.wait_for_window()
+ 
+         if self.disconnected:
+             return

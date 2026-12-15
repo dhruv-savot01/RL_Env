@@ -1,0 +1,304 @@
+diff --git a/uvicorn/config.py b/uvicorn/config.py
+index d2d028d..32835f8 100644
+--- a/uvicorn/config.py
++++ b/uvicorn/config.py
+@@ -221,6 +221,9 @@ class Config:
+         reload_includes: list[str] | str | None = None,
+         reload_excludes: list[str] | str | None = None,
+         workers: int | None = None,
++        dynamic: bool = False,
++        min_workers: int | None = None,
++        max_workers: int | None = None,
+         proxy_headers: bool = True,
+         server_header: bool = True,
+         date_header: bool = True,
+@@ -273,6 +276,14 @@ class Config:
+         self.reload = reload
+         self.reload_delay = reload_delay
+         self.workers = workers or 1
++        self.dynamic = dynamic
++        self.min_workers = min_workers
++        self.max_workers = max_workers
++        if dynamic:
++            if min_workers is None or max_workers is None:
++                raise ValueError("'dynamic' needs both 'min_workers' and 'max_workers'.")
++            if not 1 <= min_workers <= max_workers:
++                raise ValueError("'min_workers' must be at least 1 and at most 'max_workers'.")
+         self.proxy_headers = proxy_headers
+         self.server_header = server_header
+         self.date_header = date_header
+@@ -369,6 +380,10 @@ class Config:
+ 
+         if self.reload and self.workers > 1:
+             logger.warning('"workers" flag is ignored when reloading is enabled.')
++        if self.reload and self.dynamic:
++            logger.warning('"dynamic" flag is ignored when reloading is enabled.')
++        elif self.dynamic and self.workers > 1:
++            logger.warning('"workers" flag is ignored with "dynamic": the number of workers starts at "min_workers".')
+ 
+     @property
+     def asgi_version(self) -> Literal["2.0", "3.0"]:
+@@ -385,7 +400,7 @@ class Config:
+ 
+     @property
+     def use_subprocess(self) -> bool:
+-        return bool(self.reload or self.workers > 1)
++        return bool(self.reload or self.workers > 1 or self.dynamic)
+ 
+     def configure_logging(self) -> None:
+         logging.addLevelName(TRACE_LOG_LEVEL, "TRACE")
+diff --git a/uvicorn/main.py b/uvicorn/main.py
+index 2e5ec42..2451f38 100644
+--- a/uvicorn/main.py
++++ b/uvicorn/main.py
+@@ -126,6 +126,25 @@ def _parse_headers(ctx: click.Context, param: click.Parameter, value: tuple[str,
+     help="Number of worker processes. Defaults to the $WEB_CONCURRENCY environment"
+     " variable if available, or 1. Not valid with --reload.",
+ )
++@click.option(
++    "--dynamic",
++    is_flag=True,
++    default=False,
++    help="Adjust the number of worker processes to the load, between --min-workers and --max-workers."
++    " Not valid with --reload.",
++)
++@click.option(
++    "--min-workers",
++    type=click.IntRange(min=1),
++    default=None,
++    help="Lowest number of worker processes with --dynamic, and the number to start with.",
++)
++@click.option(
++    "--max-workers",
++    type=click.IntRange(min=1),
++    default=None,
++    help="Highest number of worker processes with --dynamic.",
++)
+ @click.option(
+     "--loop",
+     type=str,
+@@ -441,6 +460,9 @@ def main(
+     reload_excludes: list[str],
+     reload_delay: float,
+     workers: int,
++    dynamic: bool,
++    min_workers: int | None,
++    max_workers: int | None,
+     env_file: str,
+     log_config: str,
+     log_level: str,
+@@ -500,6 +522,9 @@ def main(
+         reload_excludes=reload_excludes or None,
+         reload_delay=reload_delay,
+         workers=workers,
++        dynamic=dynamic,
++        min_workers=min_workers,
++        max_workers=max_workers,
+         proxy_headers=proxy_headers,
+         server_header=server_header,
+         date_header=date_header,
+@@ -554,6 +579,9 @@ def run(
+     reload_excludes: list[str] | str | None = None,
+     reload_delay: float = 0.25,
+     workers: int | None = None,
++    dynamic: bool = False,
++    min_workers: int | None = None,
++    max_workers: int | None = None,
+     env_file: str | os.PathLike[str] | None = None,
+     log_config: dict[str, Any] | str | os.PathLike[str] | RawConfigParser | IO[Any] | None = LOGGING_CONFIG,
+     log_level: str | int | None = None,
+@@ -613,6 +641,9 @@ def run(
+         reload_excludes=reload_excludes,
+         reload_delay=reload_delay,
+         workers=workers,
++        dynamic=dynamic,
++        min_workers=min_workers,
++        max_workers=max_workers,
+         env_file=env_file,
+         log_config=log_config,
+         log_level=log_level,
+@@ -645,7 +676,7 @@ def run(
+         h11_max_incomplete_event_size=h11_max_incomplete_event_size,
+         reset_contextvars=reset_contextvars,
+     )
+-    if config.reload or config.workers > 1:
++    if config.use_subprocess:
+         if not isinstance(app, str):
+             logger = logging.getLogger("uvicorn.error")
+             logger.warning("You must pass the application as an import string to enable 'reload' or 'workers'.")
+@@ -659,7 +690,7 @@ def run(
+         if config.should_reload:
+             sock = config.bind_socket()
+             ChangeReload(config, target=server.run, sockets=[sock]).run()
+-        elif config.workers > 1:
++        elif config.workers > 1 or config.dynamic:
+             sock = config.bind_socket()
+             Multiprocess(config, sockets=[sock]).run()
+         else:
+@@ -670,7 +701,7 @@ def run(
+         if config.uds and os.path.exists(config.uds) and Path(config.uds).is_socket():
+             os.remove(config.uds)  # pragma: py-win32
+ 
+-    if not server.started and not config.should_reload and config.workers == 1:
++    if not server.started and not config.use_subprocess:
+         sys.exit(STARTUP_FAILURE)
+ 
+ 
+diff --git a/uvicorn/supervisors/multiprocess.py b/uvicorn/supervisors/multiprocess.py
+index ef2dd2d..b394df2 100644
+--- a/uvicorn/supervisors/multiprocess.py
++++ b/uvicorn/supervisors/multiprocess.py
+@@ -50,14 +50,30 @@ class Process:
+         """Receives a timeout and returns True if the worker answers a healthcheck in time."""
+         return self._healthcheck(timeout) is not None
+ 
++    def load(self, timeout: float = 1) -> int | None:
++        """Receives a timeout and returns the number of requests the worker is running, or None if it doesn't answer."""
++        try:
++            self.parent_conn.send(b"load")
++            if self.parent_conn.poll(timeout):
++                running: int = self.parent_conn.recv()
++                return running
++            return None
++        except (OSError, EOFError, pickle.UnpicklingError):
++            return None
++
+     def is_ready(self, timeout: float = 5) -> bool:
+         """Receives a timeout and returns True if the worker answers and its server has finished startup."""
+         return self._healthcheck(timeout) is True
+ 
+     def pong(self) -> None:
+-        """Receives one healthcheck ping and replies with whether the server has finished startup."""
+-        self.child_conn.recv()
+-        self.child_conn.send(self.server.started)
++        """
++        Receives one healthcheck ping and replies with whether the server has finished startup, or one load query and
++        replies with the number of requests the server is running.
++        """
++        if self.child_conn.recv() == b"load":
++            self.child_conn.send(len(self.server.server_state.tasks))
++        else:
++            self.child_conn.send(self.server.started)
+ 
+     def always_pong(self) -> None:
+         while True:
+@@ -148,7 +164,16 @@ class Multiprocess:
+         self.sockets = sockets
+ 
+         self.processes_num = config.workers
++        if config.dynamic:
++            assert config.min_workers is not None
++            self.processes_num = config.min_workers
+         self.processes: list[Process] = []
++        # Workers stopped by --dynamic that are still finishing their requests.
++        self.retiring: list[Process] = []
++        # Consecutive load checks, one a second, with more requests than workers or fewer than half of them.
++        self.busy_checks = 0
++        self.quiet_checks = 0
++        self.next_load_check = 0.0
+ 
+         self.should_exit = threading.Event()
+ 
+@@ -167,7 +192,7 @@ class Multiprocess:
+             process.terminate()
+ 
+     def join_all(self) -> None:
+-        for process in self.processes:
++        for process in self.processes + self.retiring:
+             process.join()
+ 
+     def restart_all(self) -> None:
+@@ -203,6 +228,7 @@ class Multiprocess:
+         while not self.should_exit.wait(0.5):
+             self.handle_signals()
+             self.keep_subprocess_alive()
++            self.adjust_to_load()
+ 
+         self.terminate_all()
+         self.join_all()
+@@ -238,6 +264,53 @@ class Multiprocess:
+             process.start()
+             self.processes[idx] = process
+ 
++    def adjust_to_load(self) -> None:
++        """
++        With --dynamic, check the load once a second: start one more worker after 3 checks in a row with more running
++        requests than workers, and stop one after 10 checks in a row with fewer than half as many.
++        """
++        self.reap_retired()
++        if not self.config.dynamic or self.should_exit.is_set():
++            return
++        now = time.monotonic()
++        if now < self.next_load_check:
++            return
++        self.next_load_check = now + 1
++
++        running = sum(process.load() or 0 for process in self.processes)
++        workers = len(self.processes)
++        self.busy_checks = self.busy_checks + 1 if running > workers else 0
++        self.quiet_checks = self.quiet_checks + 1 if running < workers / 2 else 0
++
++        assert self.config.min_workers is not None and self.config.max_workers is not None
++        if self.busy_checks >= 3 and workers < self.config.max_workers:
++            logger.info(f"{running} requests running in {workers} workers, starting one more.")
++            self.add_process()
++        elif self.quiet_checks >= 10 and workers > self.config.min_workers:
++            logger.info(f"{running} requests running in {workers} workers, stopping one.")
++            self.retire_process()
++
++    def add_process(self) -> None:
++        self.busy_checks = self.quiet_checks = 0
++        self.processes_num += 1
++        process = Process(self.config, self.sockets)
++        process.start()
++        self.processes.append(process)
++
++    def retire_process(self) -> None:
++        """Stops a worker without waiting for it: it finishes its requests in a graceful shutdown."""
++        self.busy_checks = self.quiet_checks = 0
++        self.processes_num -= 1
++        process = self.processes.pop()
++        process.terminate()
++        self.retiring.append(process)
++
++    def reap_retired(self) -> None:
++        for process in list(self.retiring):
++            if not process.process.is_alive():
++                process.join()
++                self.retiring.remove(process)
++
+     def handle_signals(self) -> None:
+         for sig in tuple(self.signal_queue):
+             self.signal_queue.remove(sig)
+@@ -266,16 +339,27 @@ class Multiprocess:
+ 
+     def handle_ttin(self) -> None:  # pragma: py-win32
+         logger.info("Received SIGTTIN, increasing the number of processes.")
+-        self.processes_num += 1
+-        process = Process(self.config, self.sockets)
+-        process.start()
+-        self.processes.append(process)
++        if (
++            self.config.dynamic
++            and self.config.max_workers is not None
++            and self.processes_num >= self.config.max_workers
++        ):
++            logger.info("Already reached --max-workers, cannot increase the number of processes anymore.")
++            return
++        self.add_process()
+ 
+     def handle_ttou(self) -> None:  # pragma: py-win32
+         logger.info("Received SIGTTOU, decreasing number of processes.")
+         if self.processes_num <= 1:
+             logger.info("Already reached one process, cannot decrease the number of processes anymore.")
+             return
++        if (
++            self.config.dynamic
++            and self.config.min_workers is not None
++            and self.processes_num <= self.config.min_workers
++        ):
++            logger.info("Already reached --min-workers, cannot decrease the number of processes anymore.")
++            return
+         self.processes_num -= 1
+         process = self.processes.pop()
+         process.terminate()

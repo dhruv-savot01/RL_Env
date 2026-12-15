@@ -1,0 +1,1090 @@
+diff --git a/docs/server-behavior.md b/docs/server-behavior.md
+index dbe509b..6bd9c46 100644
+--- a/docs/server-behavior.md
++++ b/docs/server-behavior.md
+@@ -63,6 +63,7 @@ One exception to this might be if your application serves large file downloads,
+ Uvicorn provides the following timeouts:
+ 
+ * Keep-Alive. Defaults to 5 seconds. Between requests, connections must receive new data within this period or be disconnected.
++* Read (`--timeout-read`). Defaults to `None`. If set, the headers of a request must arrive within this period, and while the application waits for more of the request body, each part of it must arrive within this period. Otherwise the connection is closed, or with HTTP/2 the stream is reset.
+ 
+ ---
+ 
+diff --git a/docs/settings.md b/docs/settings.md
+index 893beb9..50bb765 100644
+--- a/docs/settings.md
++++ b/docs/settings.md
+@@ -152,5 +152,6 @@ For advanced TLS scenarios that the flags above don't cover (e.g., mutual TLS, c
+ ## Timeouts
+ 
+ * `--timeout-keep-alive <int>` - Close Keep-Alive connections if no new data is received within this timeout (in seconds). **Default:** *5*.
++* `--timeout-read <int>` - Close a connection if the headers of a request do not arrive completely within this many seconds, counted from the connection being made for the first request, and from the request's first byte for later ones. Also, while the application waits in `receive()` for more of the request body, the next part must arrive within this many seconds; otherwise `receive()` returns `http.disconnect`, and the connection is closed (with HTTP/2, only the stream is reset). Idle connections between requests are left to `--timeout-keep-alive`, and WebSocket connections are not affected. **Default:** *None*.
+ * `--timeout-graceful-shutdown <int>` - Maximum number of seconds to wait for graceful shutdown. After this timeout, the server will start terminating requests.
+ * `--timeout-lame-duck <int>` - Number of seconds to keep accepting connections at shutdown, before the graceful shutdown starts. Meanwhile, HTTP/1.1 connections close after their next response, and HTTP/2 connections get `GOAWAY`. See [Lame duck](server-behavior.md#lame-duck). **Default:** *0*.
+diff --git a/tests/protocols/test_http.py b/tests/protocols/test_http.py
+index 99aa579..fed86a0 100644
+--- a/tests/protocols/test_http.py
++++ b/tests/protocols/test_http.py
+@@ -8,6 +8,7 @@ import time
+ from collections.abc import Callable
+ from typing import TYPE_CHECKING, Any, TypeAlias, cast
+ 
++import anyio
+ import pytest
+ 
+ from tests.response import Response
+@@ -260,6 +261,7 @@ class MockProtocol(asyncio.Protocol):
+     tasks: set[asyncio.Task[Any]]
+     transport: MockTransport
+     timeout_keep_alive_task: asyncio.TimerHandle | None
++    timeout_read_task: asyncio.TimerHandle | None
+     ws_protocol_class: type[WSProtocol] | None
+     scope: Scope
+ 
+@@ -1375,3 +1377,271 @@ async def test_header_upgrade_is_websocket_depend_not_installed(
+     assert msg in caplog.text
+     assert b"HTTP/1.1 200 OK" in protocol.transport.buffer
+     assert b"Hello, world" in protocol.transport.buffer
++
++
++EXPECT_100_START_POST_REQUEST = b"\r\n".join(
++    [
++        b"POST / HTTP/1.1",
++        b"Host: example.org",
++        b"Expect: 100-continue",
++        b"Content-Length: 18",
++        b"",
++        b"",
++    ]
++)
++
++
++async def read_body_app(scope: Scope, receive: ASGIReceiveCallable, send: ASGISendCallable) -> None:
++    messages.clear()
++    while True:
++        message = await receive()
++        messages.append(message)
++        if message["type"] == "http.disconnect" or not message.get("more_body", False):
++            break
++    if message["type"] == "http.request":
++        await Response(b"", status_code=204)(scope, receive, send)
++
++
++messages: list[ASGIReceiveEvent] = []
++
++
++async def test_timeout_read_closes_connection_with_incomplete_headers(http_protocol_cls: type[HTTPProtocol]):
++    app = Response("Hello, world", media_type="text/plain")
++
++    protocol = get_connected_protocol(app, http_protocol_cls, timeout_read=2)
++    timeout_read_task = protocol.timeout_read_task
++    assert timeout_read_task is not None
++
++    # Sending the headers slowly does not restart the clock.
++    for byte in SIMPLE_GET_REQUEST[:20]:
++        protocol.data_received(bytes([byte]))
++    assert protocol.timeout_read_task is timeout_read_task
++
++    protocol.loop.run_later(with_delay=1)
++    assert not protocol.transport.is_closing()
++    protocol.loop.run_later(with_delay=2)
++    assert protocol.transport.is_closing()
++    assert protocol.transport.buffer == b""
++    assert protocol.loop._tasks == []
++
++
++async def test_timeout_read_closes_idle_new_connection(http_protocol_cls: type[HTTPProtocol]):
++    app = Response("Hello, world", media_type="text/plain")
++
++    protocol = get_connected_protocol(app, http_protocol_cls, timeout_read=2)
++    protocol.loop.run_later(with_delay=2)
++    assert protocol.transport.is_closing()
++
++
++async def test_timeout_read_stops_once_headers_complete(http_protocol_cls: type[HTTPProtocol]):
++    app = Response(b"", status_code=204)
++
++    protocol = get_connected_protocol(app, http_protocol_cls, timeout_read=1)
++    protocol.data_received(SIMPLE_GET_REQUEST)
++    assert protocol.timeout_read_task is None
++    await protocol.loop.run_one()
++    assert b"HTTP/1.1 204 No Content" in protocol.transport.buffer
++
++    # An idle connection between requests is left to the keep-alive timeout.
++    protocol.loop.run_later(with_delay=1)
++    assert not protocol.transport.is_closing()
++    protocol.loop.run_later(with_delay=5)
++    assert protocol.transport.is_closing()
++
++
++async def test_timeout_read_starts_with_first_byte_of_later_request(http_protocol_cls: type[HTTPProtocol]):
++    app = Response(b"", status_code=204)
++
++    protocol = get_connected_protocol(app, http_protocol_cls, timeout_read=1)
++    protocol.data_received(SIMPLE_GET_REQUEST)
++    await protocol.loop.run_one()
++    assert protocol.timeout_read_task is None
++
++    protocol.data_received(SIMPLE_GET_REQUEST[:10])
++    timeout_read_task = protocol.timeout_read_task
++    assert timeout_read_task is not None
++    protocol.data_received(SIMPLE_GET_REQUEST[10:20])
++    assert protocol.timeout_read_task is timeout_read_task
++
++    protocol.loop.run_later(with_delay=1)
++    assert protocol.transport.is_closing()
++    assert protocol.loop._tasks == []
++
++
++async def test_timeout_read_with_pipelined_incomplete_request(http_protocol_cls: type[HTTPProtocol]):
++    if http_protocol_cls.__name__ == "ZttpProtocol":
++        pytest.skip("zttp does not tell whether it buffers part of a pipelined request")
++
++    app = Response(b"", status_code=204)
++
++    protocol = get_connected_protocol(app, http_protocol_cls, timeout_read=1)
++    protocol.data_received(SIMPLE_GET_REQUEST + SIMPLE_GET_REQUEST[:10])
++    await protocol.loop.run_one()
++    assert b"HTTP/1.1 204 No Content" in protocol.transport.buffer
++    assert protocol.timeout_read_task is not None
++
++    protocol.loop.run_later(with_delay=1)
++    assert protocol.transport.is_closing()
++
++
++async def test_timeout_read_does_not_apply_to_websockets(http_protocol_cls: type[HTTPProtocol]):
++    pytest.importorskip("wsproto")
++
++    app = Response("Hello, world", media_type="text/plain")
++
++    protocol = get_connected_protocol(app, http_protocol_cls, ws="wsproto", timeout_read=1)
++    protocol.data_received(UPGRADE_REQUEST)
++    assert protocol.timeout_read_task is None
++    assert protocol.loop._later == []
++
++
++async def test_timeout_read_cancelled_on_connection_lost(http_protocol_cls: type[HTTPProtocol]):
++    app = Response("Hello, world", media_type="text/plain")
++
++    protocol = get_connected_protocol(app, http_protocol_cls, timeout_read=1)
++    protocol.connection_lost(None)
++    assert protocol.timeout_read_task is None
++    assert protocol.loop._later == []
++
++
++async def test_timeout_read_after_transport_closed(http_protocol_cls: type[HTTPProtocol]):
++    app = Response("Hello, world", media_type="text/plain")
++
++    protocol = get_connected_protocol(app, http_protocol_cls, timeout_read=1)
++    protocol.transport.close()
++    protocol.loop.run_later(with_delay=1)
++    assert protocol.transport.is_closing()
++
++
++async def test_timeout_read_disconnects_app_waiting_for_body(http_protocol_cls: type[HTTPProtocol]):
++    protocol = get_connected_protocol(read_body_app, http_protocol_cls, timeout_read=2)
++    protocol.data_received(START_POST_REQUEST + FINISH_POST_REQUEST[:5])
++    task = asyncio.create_task(protocol.loop.run_one())
++    await anyio.wait_all_tasks_blocked()
++    assert messages == [{"type": "http.request", "body": FINISH_POST_REQUEST[:5], "more_body": True}]
++
++    # Each part of the body restarts the clock.
++    (timeout_read_task,) = protocol.loop._later
++    protocol.data_received(FINISH_POST_REQUEST[5:10])
++    await anyio.wait_all_tasks_blocked()
++    assert len(messages) == 2
++    assert timeout_read_task.cancelled
++    assert len(protocol.loop._later) == 1
++
++    protocol.loop.run_later(with_delay=1)
++    assert not protocol.transport.is_closing()
++    protocol.loop.run_later(with_delay=2)
++    await task
++    assert messages[-1] == {"type": "http.disconnect"}
++    assert protocol.transport.is_closing()
++    assert protocol.transport.buffer == b""
++
++
++async def test_timeout_read_does_not_run_while_app_is_busy(http_protocol_cls: type[HTTPProtocol]):
++    ready = asyncio.Event()
++
++    async def app(scope: Scope, receive: ASGIReceiveCallable, send: ASGISendCallable):
++        await ready.wait()
++        await read_body_app(scope, receive, send)
++
++    protocol = get_connected_protocol(app, http_protocol_cls, timeout_read=1)
++    protocol.data_received(START_POST_REQUEST)
++    task = asyncio.create_task(protocol.loop.run_one())
++    await anyio.wait_all_tasks_blocked()
++    assert protocol.loop._later == []
++
++    protocol.data_received(FINISH_POST_REQUEST)
++    ready.set()
++    await task
++    assert messages == [{"type": "http.request", "body": FINISH_POST_REQUEST, "more_body": False}]
++    assert b"HTTP/1.1 204 No Content" in protocol.transport.buffer
++
++
++async def test_timeout_read_does_not_run_once_body_complete(http_protocol_cls: type[HTTPProtocol]):
++    async def app(scope: Scope, receive: ASGIReceiveCallable, send: ASGISendCallable):
++        messages.clear()
++        messages.append(await receive())
++        messages.append(await receive())
++
++    protocol = get_connected_protocol(app, http_protocol_cls, timeout_read=1)
++    protocol.data_received(SIMPLE_POST_REQUEST)
++    task = asyncio.create_task(protocol.loop.run_one())
++    await anyio.wait_all_tasks_blocked()
++    assert protocol.loop._later == []
++    assert not task.done()
++
++    protocol.connection_lost(None)
++    await task
++    assert messages[-1] == {"type": "http.disconnect"}
++
++
++async def test_timeout_read_does_not_run_while_client_waits_for_100_continue(http_protocol_cls: type[HTTPProtocol]):
++    async def app(scope: Scope, receive: ASGIReceiveCallable, send: ASGISendCallable):
++        await send({"type": "http.response.start", "status": 204, "headers": []})
++        await read_body_app(scope, receive, send)
++
++    protocol = get_connected_protocol(app, http_protocol_cls, timeout_read=1)
++    protocol.data_received(EXPECT_100_START_POST_REQUEST)
++    task = asyncio.create_task(protocol.loop.run_one())
++    await anyio.wait_all_tasks_blocked()
++    assert b"HTTP/1.1 100 Continue" not in protocol.transport.buffer
++    assert protocol.loop._later == []
++
++    # Once the client sends the body anyway, the clock runs for the rest of it.
++    protocol.data_received(FINISH_POST_REQUEST[:5])
++    await anyio.wait_all_tasks_blocked()
++    assert len(protocol.loop._later) == 1
++    protocol.loop.run_later(with_delay=1)
++    await task
++    assert messages[-1] == {"type": "http.disconnect"}
++    assert protocol.transport.is_closing()
++
++
++async def test_timeout_read_after_100_continue(http_protocol_cls: type[HTTPProtocol]):
++    protocol = get_connected_protocol(read_body_app, http_protocol_cls, timeout_read=1)
++    protocol.data_received(EXPECT_100_START_POST_REQUEST)
++    task = asyncio.create_task(protocol.loop.run_one())
++    await anyio.wait_all_tasks_blocked()
++    assert b"HTTP/1.1 100 Continue" in protocol.transport.buffer
++
++    protocol.loop.run_later(with_delay=1)
++    await task
++    assert messages == [{"type": "http.disconnect"}]
++    assert protocol.transport.is_closing()
++
++
++async def test_timeout_read_after_connection_closed_while_waiting_for_body(http_protocol_cls: type[HTTPProtocol]):
++    protocol = get_connected_protocol(read_body_app, http_protocol_cls, timeout_read=1)
++    protocol.data_received(START_POST_REQUEST)
++    task = asyncio.create_task(protocol.loop.run_one())
++    await anyio.wait_all_tasks_blocked()
++
++    protocol.transport.close()
++    protocol.loop.run_later(with_delay=1)
++    await task
++    assert messages == [{"type": "http.disconnect"}]
++
++
++async def test_timeout_read_cancelled_with_app(http_protocol_cls: type[HTTPProtocol]):
++    protocol = get_connected_protocol(read_body_app, http_protocol_cls, timeout_read=1)
++    protocol.data_received(START_POST_REQUEST)
++    task = asyncio.create_task(protocol.loop.run_one())
++    await anyio.wait_all_tasks_blocked()
++    assert len(protocol.loop._later) == 1
++
++    task.cancel()
++    await task
++    assert protocol.loop._later == []
++
++
++async def test_without_timeout_read_body_wait_is_unbounded(http_protocol_cls: type[HTTPProtocol]):
++    protocol = get_connected_protocol(read_body_app, http_protocol_cls)
++    assert protocol.timeout_read_task is None
++    protocol.data_received(START_POST_REQUEST)
++    task = asyncio.create_task(protocol.loop.run_one())
++    await anyio.wait_all_tasks_blocked()
++    assert protocol.loop._later == []
++
++    protocol.data_received(FINISH_POST_REQUEST)
++    await task
++    assert b"HTTP/1.1 204 No Content" in protocol.transport.buffer
+diff --git a/tests/protocols/test_http2.py b/tests/protocols/test_http2.py
+index 9e132f0..ac4f241 100644
+--- a/tests/protocols/test_http2.py
++++ b/tests/protocols/test_http2.py
+@@ -753,6 +753,98 @@ async def test_connection_lost_disconnects_the_app():
+     assert received_disconnect
+ 
+ 
++async def read_body_app(scope: Scope, receive: ASGIReceiveCallable, send: ASGISendCallable) -> None:
++    messages: list[Any] = scope["state"].setdefault("messages", [])
++    while True:
++        message = await receive()
++        messages.append(message)
++        if message["type"] == "http.disconnect" or not message.get("more_body", False):
++            break
++    if message["type"] == "http.request":
++        await Response(b"", status_code=204)(scope, receive, send)
++
++
++async def test_timeout_read_resets_stream_waiting_for_body():
++    lifespan = LifespanOff(Config(app=read_body_app))
++    messages: list[Any] = lifespan.state.setdefault("messages", [])
++    protocol = get_connected_protocol(read_body_app, lifespan=lifespan, timeout_read=2)
++    client = H2Client()
++
++    stalled = client.request(b"POST", b"/", end=False)
++    sibling = client.request(b"POST", b"/", end=False)
++    protocol.data_received(client.data_to_send())
++    stalled_task = asyncio.create_task(protocol.loop.run_one())
++    sibling_task = asyncio.create_task(protocol.loop.run_one())
++    await anyio.wait_all_tasks_blocked()
++    assert len(protocol.loop._later) == 2
++
++    # Each part of the body restarts the clock.
++    sibling_timer = protocol.loop._later[0]
++    sibling.send_data(b"x")
++    protocol.data_received(client.data_to_send())
++    await anyio.wait_all_tasks_blocked()
++    assert sibling_timer.cancelled
++    assert len(protocol.loop._later) == 2
++
++    sibling.send_data(b"y")
++    sibling.end_message()
++    protocol.data_received(client.data_to_send())
++    await sibling_task
++    assert messages == [
++        {"type": "http.request", "body": b"x", "more_body": True},
++        {"type": "http.request", "body": b"y", "more_body": False},
++    ]
++
++    protocol.loop.run_later(with_delay=1)
++    assert not stalled_task.done()
++    protocol.loop.run_later(with_delay=2)
++    await stalled_task
++    assert messages[-1] == {"type": "http.disconnect"}
++
++    assert not protocol.transport.is_closing()
++    events = client.events(protocol.transport.buffer)
++    assert any(isinstance(event, zttp.RstStream) and event.stream_id == stalled.stream_id for event in events)
++    assert any(isinstance(event, zttp.Response) and event.stream_id == sibling.stream_id for event in events)
++    assert protocol.cycles == {}
++
++
++async def test_timeout_read_does_not_run_once_body_complete():
++    async def app(scope: Scope, receive: ASGIReceiveCallable, send: ASGISendCallable):
++        assert (await receive())["type"] == "http.request"
++        assert await receive() == {"type": "http.disconnect"}
++
++    protocol = get_connected_protocol(app, timeout_read=1)
++    client = H2Client()
++
++    stream = client.request(b"POST", b"/", body=b"x")
++    protocol.data_received(client.data_to_send())
++    task = asyncio.create_task(protocol.loop.run_one())
++    await anyio.wait_all_tasks_blocked()
++    assert protocol.loop._later == []
++
++    protocol.data_received(frame(0x03, 0, stream.stream_id, (0x8).to_bytes(4, "big")))
++    await task
++
++
++async def test_timeout_read_after_transport_closed():
++    lifespan = LifespanOff(Config(app=read_body_app))
++    messages: list[Any] = lifespan.state.setdefault("messages", [])
++    protocol = get_connected_protocol(read_body_app, lifespan=lifespan, timeout_read=1)
++    client = H2Client()
++
++    client.request(b"POST", b"/", end=False)
++    protocol.data_received(client.data_to_send())
++    task = asyncio.create_task(protocol.loop.run_one())
++    await anyio.wait_all_tasks_blocked()
++
++    protocol.transport.close()
++    buffer = protocol.transport.buffer
++    protocol.loop.run_later(with_delay=1)
++    await task
++    assert messages == [{"type": "http.disconnect"}]
++    assert protocol.transport.buffer == buffer
++
++
+ async def test_keep_alive_timeout_closes_idle_connection():
+     app = Response("Hello, world", media_type="text/plain")
+     protocol = get_connected_protocol(app, timeout_keep_alive=5)
+@@ -1378,6 +1470,18 @@ async def test_negotiator_times_out_silent_connection():
+     negotiator.connection_lost(None)
+ 
+ 
++@pytest.mark.parametrize("timeout_read, closed_after", [(2, 2), (10, 5)])
++async def test_negotiator_times_out_silent_connection_with_timeout_read(timeout_read: int, closed_after: int):
++    app = Response("Hello, world", media_type="text/plain")
++    negotiator, transport, loop = get_negotiator(app, timeout_read=timeout_read)
++
++    loop.run_later(with_delay=closed_after - 1)
++    assert not transport.closed
++    loop.run_later(with_delay=closed_after)
++    assert transport.closed
++    negotiator.connection_lost(None)
++
++
+ async def test_negotiator_shutdown_closes_connection():
+     app = Response("Hello, world", media_type="text/plain")
+     negotiator, transport, _ = get_negotiator(app)
+diff --git a/tests/test_cli.py b/tests/test_cli.py
+index 9e49e5c..7df5a15 100644
+--- a/tests/test_cli.py
++++ b/tests/test_cli.py
+@@ -87,6 +87,27 @@ def test_cli_rejects_negative_limit_max_requests_jitter() -> None:
+     mock_run.assert_not_called()
+ 
+ 
++def test_cli_timeout_read() -> None:
++    runner = CliRunner()
++
++    with mock.patch.object(main, "run") as mock_run:
++        result = runner.invoke(cli, ["tests.test_cli:App", "--timeout-read", "10"])
++
++    assert result.exit_code == 0
++    assert mock_run.call_args[1]["timeout_read"] == 10
++
++
++def test_cli_rejects_timeout_read_below_one() -> None:
++    runner = CliRunner()
++
++    with mock.patch.object(main, "run") as mock_run:
++        result = runner.invoke(cli, ["tests.test_cli:App", "--timeout-read", "0"])
++
++    assert result.exit_code == 2
++    assert "Invalid value for '--timeout-read'" in result.output
++    mock_run.assert_not_called()
++
++
+ def test_cli_call_server_run() -> None:
+     runner = CliRunner()
+ 
+diff --git a/uvicorn/config.py b/uvicorn/config.py
+index d2d028d..cf7466d 100644
+--- a/uvicorn/config.py
++++ b/uvicorn/config.py
+@@ -232,6 +232,7 @@ class Config:
+         limit_connection_max_age: int | None = None,
+         backlog: int = 2048,
+         timeout_keep_alive: int = 5,
++        timeout_read: int | None = None,
+         timeout_notify: int = 30,
+         timeout_graceful_shutdown: int | None = None,
+         timeout_lame_duck: int = 0,
+@@ -283,6 +284,7 @@ class Config:
+         self.limit_connection_max_age = limit_connection_max_age
+         self.backlog = backlog
+         self.timeout_keep_alive = timeout_keep_alive
++        self.timeout_read = timeout_read
+         self.timeout_notify = timeout_notify
+         self.timeout_graceful_shutdown = timeout_graceful_shutdown
+         self.timeout_lame_duck = timeout_lame_duck
+diff --git a/uvicorn/main.py b/uvicorn/main.py
+index 2e5ec42..9f38140 100644
+--- a/uvicorn/main.py
++++ b/uvicorn/main.py
+@@ -312,6 +312,13 @@ def _parse_headers(ctx: click.Context, param: click.Parameter, value: tuple[str,
+     help="Close Keep-Alive connections if no new data is received within this timeout (in seconds).",
+     show_default=True,
+ )
++@click.option(
++    "--timeout-read",
++    type=click.IntRange(min=1),
++    default=None,
++    help="Close a connection if the headers of a request take longer than this many seconds to arrive, or if the"
++    " next part of a body the app is waiting for does not arrive within it.",
++)
+ @click.option(
+     "--timeout-graceful-shutdown",
+     type=int,
+@@ -456,6 +463,7 @@ def main(
+     limit_max_requests_jitter: int,
+     limit_connection_max_age: int | None,
+     timeout_keep_alive: int,
++    timeout_read: int | None,
+     timeout_graceful_shutdown: int | None,
+     timeout_lame_duck: int,
+     timeout_worker_healthcheck: int,
+@@ -511,6 +519,7 @@ def main(
+         limit_max_requests_jitter=limit_max_requests_jitter,
+         limit_connection_max_age=limit_connection_max_age,
+         timeout_keep_alive=timeout_keep_alive,
++        timeout_read=timeout_read,
+         timeout_graceful_shutdown=timeout_graceful_shutdown,
+         timeout_lame_duck=timeout_lame_duck,
+         timeout_worker_healthcheck=timeout_worker_healthcheck,
+@@ -569,6 +578,7 @@ def run(
+     limit_max_requests_jitter: int = 0,
+     limit_connection_max_age: int | None = None,
+     timeout_keep_alive: int = 5,
++    timeout_read: int | None = None,
+     timeout_graceful_shutdown: int | None = None,
+     timeout_lame_duck: int = 0,
+     timeout_worker_healthcheck: int = 5,
+@@ -628,6 +638,7 @@ def run(
+         limit_max_requests_jitter=limit_max_requests_jitter,
+         limit_connection_max_age=limit_connection_max_age,
+         timeout_keep_alive=timeout_keep_alive,
++        timeout_read=timeout_read,
+         timeout_graceful_shutdown=timeout_graceful_shutdown,
+         timeout_lame_duck=timeout_lame_duck,
+         timeout_worker_healthcheck=timeout_worker_healthcheck,
+diff --git a/uvicorn/protocols/http/auto_zttp_impl.py b/uvicorn/protocols/http/auto_zttp_impl.py
+index 10e75a4..e743840 100644
+--- a/uvicorn/protocols/http/auto_zttp_impl.py
++++ b/uvicorn/protocols/http/auto_zttp_impl.py
+@@ -51,7 +51,11 @@ class AutoZttpProtocol(asyncio.Protocol):
+             self._switch(http2=alpn == "h2")
+             return
+         self.connections.add(self)
+-        self.timeout_task = self.loop.call_later(self.config.timeout_keep_alive, self.transport.close)
++        timeout = self.config.timeout_keep_alive
++        if self.config.timeout_read is not None:
++            # Sniffing is part of reading the first request, whose headers must arrive within `timeout_read`.
++            timeout = min(timeout, self.config.timeout_read)
++        self.timeout_task = self.loop.call_later(timeout, self.transport.close)
+ 
+     def connection_lost(self, exc: Exception | None) -> None:
+         self.connections.discard(self)
+diff --git a/uvicorn/protocols/http/h11_impl.py b/uvicorn/protocols/http/h11_impl.py
+index 2c085e8..3b2f942 100644
+--- a/uvicorn/protocols/http/h11_impl.py
++++ b/uvicorn/protocols/http/h11_impl.py
+@@ -72,6 +72,8 @@ class H11Protocol(asyncio.Protocol):
+         # Timeouts
+         self.timeout_keep_alive_task: asyncio.TimerHandle | None = None
+         self.timeout_keep_alive = config.timeout_keep_alive
++        self.timeout_read_task: asyncio.TimerHandle | None = None
++        self.timeout_read = config.timeout_read
+         self.deadline = math.inf
+         if config.limit_connection_max_age is not None:
+             # Up to 10% early, so connections opened together do not all reconnect together.
+@@ -108,6 +110,10 @@ class H11Protocol(asyncio.Protocol):
+         self.client = get_remote_addr(transport)
+         self.scheme = "https" if is_ssl(transport) else "http"
+ 
++        # The headers of the first request must arrive within `timeout_read` of the connection being made.
++        if self.timeout_read is not None:
++            self.timeout_read_task = self.loop.call_later(self.timeout_read, self.timeout_read_handler)
++
+         if self.logger.level <= TRACE_LOG_LEVEL:
+             prefix = "%s:%d - " % self.client if self.client else ""
+             self.logger.log(TRACE_LOG_LEVEL, "%sHTTP connection made", prefix)
+@@ -136,6 +142,7 @@ class H11Protocol(asyncio.Protocol):
+         if exc is None:
+             self.transport.close()
+             self._unset_keepalive_if_required()
++        self._unset_timeout_read()
+ 
+     def eof_received(self) -> None:
+         pass
+@@ -145,6 +152,23 @@ class H11Protocol(asyncio.Protocol):
+             self.timeout_keep_alive_task.cancel()
+             self.timeout_keep_alive_task = None
+ 
++    def _set_timeout_read_if_required(self) -> None:
++        """
++        Start the clock for the headers of a request once its first bytes are waiting to be parsed.
++        """
++        if (
++            self.timeout_read is not None
++            and self.timeout_read_task is None
++            and self.conn.their_state is h11.IDLE
++            and self.conn.trailing_data[0]
++        ):
++            self.timeout_read_task = self.loop.call_later(self.timeout_read, self.timeout_read_handler)
++
++    def _unset_timeout_read(self) -> None:
++        if self.timeout_read_task is not None:
++            self.timeout_read_task.cancel()
++            self.timeout_read_task = None
++
+     def _get_upgrade(self) -> bytes | None:
+         connection = []
+         upgrade = None
+@@ -182,6 +206,7 @@ class H11Protocol(asyncio.Protocol):
+ 
+         self.conn.receive_data(data)
+         self.handle_events()
++        self._set_timeout_read_if_required()
+ 
+     def handle_events(self) -> None:
+         while True:
+@@ -207,6 +232,7 @@ class H11Protocol(asyncio.Protocol):
+             elif isinstance(event, h11.Request):
+                 # Pipelined HTTP requests and WebSocket upgrades may be processed after the keep-alive timer is armed.
+                 self._unset_keepalive_if_required()
++                self._unset_timeout_read()
+ 
+                 self.headers = [(key.lower(), value) for key, value in event.headers]
+                 raw_path, _, query_string = event.target.partition(b"?")
+@@ -253,6 +279,8 @@ class H11Protocol(asyncio.Protocol):
+                     default_headers=self.server_state.default_headers,
+                     message_event=asyncio.Event(),
+                     on_response=self.on_response_complete,
++                    loop=self.loop,
++                    timeout_read=self.timeout_read,
+                 )
+                 self.cycle.keep_alive = time.monotonic() < self.deadline
+                 if self.config.reset_contextvars:
+@@ -338,6 +366,7 @@ class H11Protocol(asyncio.Protocol):
+         if self.conn.our_state is h11.DONE and self.conn.their_state is h11.DONE:
+             self.conn.start_next_cycle()
+             self.handle_events()
++            self._set_timeout_read_if_required()
+ 
+     def retire(self, within: float) -> None:
+         """
+@@ -380,6 +409,14 @@ class H11Protocol(asyncio.Protocol):
+             self.conn.send(event)
+             self.transport.close()
+ 
++    def timeout_read_handler(self) -> None:
++        """
++        Called if the headers of a request did not arrive within `timeout_read`.
++        """
++        self.timeout_read_task = None
++        if not self.transport.is_closing():
++            self.transport.close()
++
+ 
+ class RequestResponseCycle:
+     def __init__(
+@@ -394,6 +431,8 @@ class RequestResponseCycle:
+         default_headers: list[tuple[bytes, bytes]],
+         message_event: asyncio.Event,
+         on_response: Callable[..., None],
++        loop: asyncio.AbstractEventLoop,
++        timeout_read: int | None,
+     ) -> None:
+         self.scope = scope
+         self.conn = conn
+@@ -405,11 +444,15 @@ class RequestResponseCycle:
+         self.default_headers = default_headers
+         self.message_event = message_event
+         self.on_response = on_response
++        self.loop = loop
++        self.timeout_read = timeout_read
+ 
+         # Connection state
+         self.disconnected = False
+         self.keep_alive = True
+         self.waiting_for_100_continue = conn.they_are_waiting_for_100_continue
++        # Unlike `waiting_for_100_continue`, stays set if the response starts before the body is requested.
++        self.client_waiting_for_100_continue = self.waiting_for_100_continue
+ 
+         # Request state
+         self.body = bytearray()
+@@ -543,10 +586,23 @@ class RequestResponseCycle:
+             output = self.conn.send(event=event)
+             self.transport.write(output)
+             self.waiting_for_100_continue = False
++            self.client_waiting_for_100_continue = False
+ 
+         if not self.disconnected and not self.response_complete:
+             self.flow.resume_reading()
+-            await self.message_event.wait()
++            if (
++                self.timeout_read is not None
++                and self.more_body
++                and not self.client_waiting_for_100_continue
++                and not self.message_event.is_set()
++            ):
++                timeout_read_task = self.loop.call_later(self.timeout_read, self.timeout_read_handler)
++                try:
++                    await self.message_event.wait()
++                finally:
++                    timeout_read_task.cancel()
++            else:
++                await self.message_event.wait()
+             self.message_event.clear()
+ 
+         if self.disconnected or self.response_complete:
+@@ -554,4 +610,14 @@ class RequestResponseCycle:
+ 
+         message: HTTPRequestEvent = {"type": "http.request", "body": bytes(self.body), "more_body": self.more_body}
+         self.body = bytearray()
++        self.client_waiting_for_100_continue = False
+         return message
++
++    def timeout_read_handler(self) -> None:
++        """
++        Called if the next part of the request body did not arrive within `timeout_read`.
++        """
++        self.disconnected = True
++        self.message_event.set()
++        if not self.transport.is_closing():
++            self.transport.close()
+diff --git a/uvicorn/protocols/http/httptools_impl.py b/uvicorn/protocols/http/httptools_impl.py
+index 3260412..e338b31 100644
+--- a/uvicorn/protocols/http/httptools_impl.py
++++ b/uvicorn/protocols/http/httptools_impl.py
+@@ -79,6 +79,8 @@ class HttpToolsProtocol(asyncio.Protocol):
+         # Timeouts
+         self.timeout_keep_alive_task: TimerHandle | None = None
+         self.timeout_keep_alive = config.timeout_keep_alive
++        self.timeout_read_task: TimerHandle | None = None
++        self.timeout_read = config.timeout_read
+         self.deadline = math.inf
+         if config.limit_connection_max_age is not None:
+             # Up to 10% early, so connections opened together do not all reconnect together.
+@@ -117,6 +119,9 @@ class HttpToolsProtocol(asyncio.Protocol):
+         self.client = get_remote_addr(transport)
+         self.scheme = "https" if is_ssl(transport) else "http"
+ 
++        # The headers of the first request must arrive within `timeout_read` of the connection being made.
++        self._set_timeout_read_if_required()
++
+         if self.logger.level <= TRACE_LOG_LEVEL:
+             prefix = "%s:%d - " % self.client if self.client else ""
+             self.logger.log(TRACE_LOG_LEVEL, "%sHTTP connection made", prefix)
+@@ -137,6 +142,7 @@ class HttpToolsProtocol(asyncio.Protocol):
+         if exc is None:
+             self.transport.close()
+             self._unset_keepalive_if_required()
++        self._unset_timeout_read()
+ 
+         self.parser = None  # type: ignore[assignment]
+ 
+@@ -148,6 +154,15 @@ class HttpToolsProtocol(asyncio.Protocol):
+             self.timeout_keep_alive_task.cancel()
+             self.timeout_keep_alive_task = None
+ 
++    def _set_timeout_read_if_required(self) -> None:
++        if self.timeout_read is not None and self.timeout_read_task is None:
++            self.timeout_read_task = self.loop.call_later(self.timeout_read, self.timeout_read_handler)
++
++    def _unset_timeout_read(self) -> None:
++        if self.timeout_read_task is not None:
++            self.timeout_read_task.cancel()
++            self.timeout_read_task = None
++
+     def _get_upgrade(self) -> bytes | None:
+         connection = []
+         upgrade = None
+@@ -228,6 +243,8 @@ class HttpToolsProtocol(asyncio.Protocol):
+         self.transport.close()
+ 
+     def on_message_begin(self) -> None:
++        # The headers of a later request must arrive within `timeout_read` of its first byte.
++        self._set_timeout_read_if_required()
+         self.url = b""
+         self.expect_100_continue = False
+         self.headers = []
+@@ -256,6 +273,7 @@ class HttpToolsProtocol(asyncio.Protocol):
+         self.headers.append((name, value))
+ 
+     def on_headers_complete(self) -> None:
++        self._unset_timeout_read()
+         http_version = self.parser.get_http_version()
+         method = self.parser.get_method()
+         self.scope["method"] = method.decode("ascii")
+@@ -297,6 +315,8 @@ class HttpToolsProtocol(asyncio.Protocol):
+             expect_100_continue=self.expect_100_continue,
+             keep_alive=http_version != "1.0" and self.parser.should_keep_alive() and time.monotonic() < self.deadline,
+             on_response=self.on_response_complete,
++            loop=self.loop,
++            timeout_read=self.timeout_read,
+         )
+         if existing_cycle is None or existing_cycle.response_complete:
+             # Standard case - start processing the request.
+@@ -390,6 +410,14 @@ class HttpToolsProtocol(asyncio.Protocol):
+         if not self.transport.is_closing():
+             self.transport.close()
+ 
++    def timeout_read_handler(self) -> None:
++        """
++        Called if the headers of a request did not arrive within `timeout_read`.
++        """
++        self.timeout_read_task = None
++        if not self.transport.is_closing():
++            self.transport.close()
++
+ 
+ class RequestResponseCycle:
+     def __init__(
+@@ -405,6 +433,8 @@ class RequestResponseCycle:
+         expect_100_continue: bool,
+         keep_alive: bool,
+         on_response: Callable[..., None],
++        loop: asyncio.AbstractEventLoop,
++        timeout_read: int | None,
+     ):
+         self.scope = scope
+         self.transport = transport
+@@ -415,11 +445,15 @@ class RequestResponseCycle:
+         self.default_headers = default_headers
+         self.message_event = message_event
+         self.on_response = on_response
++        self.loop = loop
++        self.timeout_read = timeout_read
+ 
+         # Connection state
+         self.disconnected = False
+         self.keep_alive = keep_alive
+         self.waiting_for_100_continue = expect_100_continue
++        # Unlike `waiting_for_100_continue`, stays set if the response starts before the body is requested.
++        self.client_waiting_for_100_continue = expect_100_continue
+ 
+         # Request state
+         self.body = bytearray()
+@@ -583,14 +617,37 @@ class RequestResponseCycle:
+         if self.waiting_for_100_continue and not self.transport.is_closing():
+             self.transport.write(b"HTTP/1.1 100 Continue\r\n\r\n")
+             self.waiting_for_100_continue = False
++            self.client_waiting_for_100_continue = False
+ 
+         if not self.disconnected and not self.response_complete:
+             self.flow.resume_reading()
+-            await self.message_event.wait()
++            if (
++                self.timeout_read is not None
++                and self.more_body
++                and not self.client_waiting_for_100_continue
++                and not self.message_event.is_set()
++            ):
++                timeout_read_task = self.loop.call_later(self.timeout_read, self.timeout_read_handler)
++                try:
++                    await self.message_event.wait()
++                finally:
++                    timeout_read_task.cancel()
++            else:
++                await self.message_event.wait()
+             self.message_event.clear()
+ 
+         if self.disconnected or self.response_complete:
+             return {"type": "http.disconnect"}
+         message: HTTPRequestEvent = {"type": "http.request", "body": bytes(self.body), "more_body": self.more_body}
+         self.body = bytearray()
++        self.client_waiting_for_100_continue = False
+         return message
++
++    def timeout_read_handler(self) -> None:
++        """
++        Called if the next part of the request body did not arrive within `timeout_read`.
++        """
++        self.disconnected = True
++        self.message_event.set()
++        if not self.transport.is_closing():
++            self.transport.close()
+diff --git a/uvicorn/protocols/http/zttp_h2_impl.py b/uvicorn/protocols/http/zttp_h2_impl.py
+index 571831e..9848d0e 100644
+--- a/uvicorn/protocols/http/zttp_h2_impl.py
++++ b/uvicorn/protocols/http/zttp_h2_impl.py
+@@ -256,6 +256,8 @@ class ZttpH2Protocol(asyncio.Protocol):
+             message_event=asyncio.Event(),
+             on_response=self.on_response_complete,
+             resume_reading=self.resume_reading_if_idle,
++            loop=self.loop,
++            timeout_read=self.config.timeout_read,
+         )
+         self.cycles[event.stream_id] = cycle
+         if event.end_stream:
+@@ -399,6 +401,8 @@ class RequestResponseCycle:
+         message_event: asyncio.Event,
+         on_response: Callable[[int], None],
+         resume_reading: Callable[[], None],
++        loop: asyncio.AbstractEventLoop,
++        timeout_read: int | None,
+     ) -> None:
+         self.scope = scope
+         self.conn = conn
+@@ -412,6 +416,8 @@ class RequestResponseCycle:
+         self.message_event = message_event
+         self.on_response = on_response
+         self.resume_reading = resume_reading
++        self.loop = loop
++        self.timeout_read = timeout_read
+ 
+         # Connection state
+         self.disconnected = False
+@@ -597,7 +603,14 @@ class RequestResponseCycle:
+     async def receive(self) -> ASGIReceiveEvent:
+         if not self.disconnected and not self.response_complete:
+             self.resume_reading()
+-            await self.message_event.wait()
++            if self.timeout_read is not None and self.more_body and not self.message_event.is_set():
++                timeout_read_task = self.loop.call_later(self.timeout_read, self.timeout_read_handler)
++                try:
++                    await self.message_event.wait()
++                finally:
++                    timeout_read_task.cancel()
++            else:
++                await self.message_event.wait()
+             self.message_event.clear()
+ 
+         if self.disconnected or self.response_complete:
+@@ -606,3 +619,11 @@ class RequestResponseCycle:
+         message: HTTPRequestEvent = {"type": "http.request", "body": bytes(self.body), "more_body": self.more_body}
+         self.body = bytearray()
+         return message
++
++    def timeout_read_handler(self) -> None:
++        """
++        Called if the next part of the request body did not arrive within `timeout_read`.
++        """
++        self.abort_stream()
++        self.disconnected = True
++        self.message_event.set()
+diff --git a/uvicorn/protocols/http/zttp_impl.py b/uvicorn/protocols/http/zttp_impl.py
+index bdb0917..4c1077f 100644
+--- a/uvicorn/protocols/http/zttp_impl.py
++++ b/uvicorn/protocols/http/zttp_impl.py
+@@ -55,6 +55,8 @@ class ZttpProtocol(asyncio.Protocol):
+         # Timeouts
+         self.timeout_keep_alive_task: asyncio.TimerHandle | None = None
+         self.timeout_keep_alive = config.timeout_keep_alive
++        self.timeout_read_task: asyncio.TimerHandle | None = None
++        self.timeout_read = config.timeout_read
+         self.deadline = math.inf
+         if config.limit_connection_max_age is not None:
+             # Up to 10% early, so connections opened together do not all reconnect together.
+@@ -91,6 +93,9 @@ class ZttpProtocol(asyncio.Protocol):
+         self.client = get_remote_addr(transport)
+         self.scheme = "https" if is_ssl(transport) else "http"
+ 
++        # The headers of the first request must arrive within `timeout_read` of the connection being made.
++        self._set_timeout_read_if_required()
++
+         if self.logger.level <= TRACE_LOG_LEVEL:
+             prefix = "%s:%d - " % self.client if self.client else ""
+             self.logger.log(TRACE_LOG_LEVEL, "%sHTTP connection made", prefix)
+@@ -111,6 +116,7 @@ class ZttpProtocol(asyncio.Protocol):
+         if exc is None:
+             self.transport.close()
+             self._unset_keepalive_if_required()
++        self._unset_timeout_read()
+ 
+     def eof_received(self) -> None:
+         pass
+@@ -120,6 +126,15 @@ class ZttpProtocol(asyncio.Protocol):
+             self.timeout_keep_alive_task.cancel()
+             self.timeout_keep_alive_task = None
+ 
++    def _set_timeout_read_if_required(self) -> None:
++        if self.timeout_read is not None and self.timeout_read_task is None:
++            self.timeout_read_task = self.loop.call_later(self.timeout_read, self.timeout_read_handler)
++
++    def _unset_timeout_read(self) -> None:
++        if self.timeout_read_task is not None:
++            self.timeout_read_task.cancel()
++            self.timeout_read_task = None
++
+     def _should_upgrade_to_ws(self) -> bool:
+         if self.ws_protocol_class is None:
+             return False
+@@ -145,6 +160,9 @@ class ZttpProtocol(asyncio.Protocol):
+ 
+     def data_received(self, data: bytes) -> None:
+         self._unset_keepalive_if_required()
++        if self.cycle is not None and self.cycle.response_complete and not self.cycle.more_body:
++            # Between requests: these bytes begin the next request, whose headers must arrive within `timeout_read`.
++            self._set_timeout_read_if_required()
+         try:
+             self.handle_events(self.conn.receive_event(data))
+         except zttp.RemoteProtocolError:
+@@ -155,6 +173,7 @@ class ZttpProtocol(asyncio.Protocol):
+             if isinstance(event, zttp.Request):
+                 # Pipelined HTTP requests and WebSocket upgrades may be processed after the keep-alive timer is armed.
+                 self._unset_keepalive_if_required()
++                self._unset_timeout_read()
+                 if not event.target.isascii():
+                     self.handle_remote_protocol_error()
+                     return
+@@ -207,6 +226,8 @@ class ZttpProtocol(asyncio.Protocol):
+                     message_event=asyncio.Event(),
+                     expect_100_continue=event.expect_continue,
+                     on_response=self.on_response_complete,
++                    loop=self.loop,
++                    timeout_read=self.timeout_read,
+                 )
+                 self.cycle.keep_alive = time.monotonic() < self.deadline
+                 if event.end_stream:
+@@ -333,6 +354,14 @@ class ZttpProtocol(asyncio.Protocol):
+         if not self.transport.is_closing():
+             self.transport.close()
+ 
++    def timeout_read_handler(self) -> None:
++        """
++        Called if the headers of a request did not arrive within `timeout_read`.
++        """
++        self.timeout_read_task = None
++        if not self.transport.is_closing():
++            self.transport.close()
++
+ 
+ class RequestResponseCycle:
+     def __init__(
+@@ -348,6 +377,8 @@ class RequestResponseCycle:
+         message_event: asyncio.Event,
+         expect_100_continue: bool,
+         on_response: Callable[..., None],
++        loop: asyncio.AbstractEventLoop,
++        timeout_read: int | None,
+     ) -> None:
+         self.scope = scope
+         self.conn = conn
+@@ -359,11 +390,15 @@ class RequestResponseCycle:
+         self.default_headers = default_headers
+         self.message_event = message_event
+         self.on_response = on_response
++        self.loop = loop
++        self.timeout_read = timeout_read
+ 
+         # Connection state
+         self.disconnected = False
+         self.keep_alive = True
+         self.waiting_for_100_continue = expect_100_continue
++        # Unlike `waiting_for_100_continue`, stays set if the response starts before the body is requested.
++        self.client_waiting_for_100_continue = expect_100_continue
+ 
+         # Request state
+         self.body = bytearray()
+@@ -546,10 +581,23 @@ class RequestResponseCycle:
+             self.conn.send_informational(100)
+             self.transport.write(self.conn.data_to_send())
+             self.waiting_for_100_continue = False
++            self.client_waiting_for_100_continue = False
+ 
+         if not self.disconnected and not self.response_complete:
+             self.flow.resume_reading()
+-            await self.message_event.wait()
++            if (
++                self.timeout_read is not None
++                and self.more_body
++                and not self.client_waiting_for_100_continue
++                and not self.message_event.is_set()
++            ):
++                timeout_read_task = self.loop.call_later(self.timeout_read, self.timeout_read_handler)
++                try:
++                    await self.message_event.wait()
++                finally:
++                    timeout_read_task.cancel()
++            else:
++                await self.message_event.wait()
+             self.message_event.clear()
+ 
+         if self.disconnected or self.response_complete:
+@@ -557,4 +605,14 @@ class RequestResponseCycle:
+ 
+         message: HTTPRequestEvent = {"type": "http.request", "body": bytes(self.body), "more_body": self.more_body}
+         self.body = bytearray()
++        self.client_waiting_for_100_continue = False
+         return message
++
++    def timeout_read_handler(self) -> None:
++        """
++        Called if the next part of the request body did not arrive within `timeout_read`.
++        """
++        self.disconnected = True
++        self.message_event.set()
++        if not self.transport.is_closing():
++            self.transport.close()

@@ -1,0 +1,12 @@
+{
+  "reward": 0,
+  "score": 0.0,
+  "app_waits_for_slow_client": 1,
+  "only_that_stream_waits": 1,
+  "waiting_app_is_released": 1,
+  "keep_alive_and_shutdown": 1,
+  "compatibility": 1,
+  "own_tests": 0,
+  "ci_gates": 0,
+  "docs": 0
+}

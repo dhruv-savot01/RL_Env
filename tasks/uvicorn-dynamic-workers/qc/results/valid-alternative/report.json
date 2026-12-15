@@ -1,0 +1,187 @@
+{
+  "task": "uvicorn-dynamic-workers",
+  "success": true,
+  "score": 100,
+  "failed_blockers": [],
+  "flaky_tests": [],
+  "criteria": [
+    {
+      "id": "scaling_up",
+      "requirement": "With --dynamic, uvicorn starts with --min-workers workers and adds one after 3 busy seconds in a row (more running requests than workers), never beyond --max-workers; a shorter burst adds none. Instruction: What we want, 1 to 3.",
+      "blocker": true,
+      "weight": 25,
+      "passed": true,
+      "checks": [
+        {
+          "type": "hidden_tests",
+          "tests": [
+            "test_starts_with_min_workers",
+            "test_adds_workers_under_load_up_to_max",
+            "test_short_burst_adds_no_worker"
+          ],
+          "passed": true,
+          "evidence": {
+            "passed": 3,
+            "expected": 3,
+            "problems": {}
+          }
+        }
+      ]
+    },
+    {
+      "id": "scaling_down",
+      "requirement": "After 10 quiet seconds in a row (fewer running requests than half the workers) one worker is stopped, not earlier, never below --min-workers, and the server keeps answering. Instruction: What we want, 4.",
+      "blocker": true,
+      "weight": 20,
+      "passed": true,
+      "checks": [
+        {
+          "type": "hidden_tests",
+          "tests": [
+            "test_removes_workers_when_quiet"
+          ],
+          "passed": true,
+          "evidence": {
+            "passed": 1,
+            "expected": 1,
+            "problems": {}
+          }
+        }
+      ]
+    },
+    {
+      "id": "range_and_signals",
+      "requirement": "SIGTTIN and SIGTTOU stay within --min-workers and --max-workers, and --dynamic without a valid range is refused. Instruction: What we want, 5, and Settings.",
+      "blocker": true,
+      "weight": 15,
+      "passed": true,
+      "checks": [
+        {
+          "type": "hidden_tests",
+          "tests": [
+            "test_signals_stay_within_min_and_max",
+            "test_dynamic_needs_a_valid_range[args0]",
+            "test_dynamic_needs_a_valid_range[args1]",
+            "test_dynamic_needs_a_valid_range[args2]"
+          ],
+          "passed": true,
+          "evidence": {
+            "passed": 4,
+            "expected": 4,
+            "problems": {}
+          }
+        }
+      ]
+    },
+    {
+      "id": "unchanged",
+      "requirement": "Crashed workers are still replaced, a fixed --workers count doesn't change under load, and the test suite of the base commit passes. Instruction: What we want, 6, and What must not change.",
+      "blocker": true,
+      "weight": 10,
+      "passed": true,
+      "checks": [
+        {
+          "type": "hidden_tests",
+          "tests": [
+            "test_crashed_worker_is_replaced",
+            "test_without_dynamic_the_number_stays_fixed"
+          ],
+          "passed": true,
+          "evidence": {
+            "passed": 2,
+            "expected": 2,
+            "problems": {}
+          }
+        },
+        {
+          "type": "existing_tests",
+          "passed": true,
+          "evidence": {
+            "tests": 1460,
+            "problems": {}
+          }
+        }
+      ]
+    },
+    {
+      "id": "own_tests",
+      "requirement": "The submission adds regression tests to tests/ that pass with the change and fail without it.",
+      "blocker": true,
+      "weight": 11,
+      "passed": true,
+      "checks": [
+        {
+          "type": "own_tests",
+          "passed": true,
+          "evidence": {
+            "problems_with_change": {},
+            "fail_without_change": [
+              "tests.test_cli::test_cli_call_multiprocess_run_with_dynamic_workers",
+              "tests.test_config::test_config_dynamic_workers_needs_a_valid_range[None-4]",
+              "tests.test_config::test_config_dynamic_workers",
+              "tests.test_config::test_config_dynamic_workers_needs_a_valid_range[2-None]",
+              "tests.supervisors.test_multiprocess::test_process_load",
+              "tests.test_config::test_config_dynamic_workers_needs_a_valid_range[0-4]",
+              "tests.test_config::test_warn_when_using_dynamic_with_reload_or_workers",
+              "tests.test_config::test_config_dynamic_workers_needs_a_valid_range[3-2]",
+              "tests.supervisors.test_multiprocess::test_multiprocess_dynamic_adds_worker_after_three_busy_checks",
+              "tests.supervisors.test_multiprocess::test_multiprocess_dynamic_retires_worker_after_ten_quiet_checks",
+              "tests.supervisors.test_multiprocess::test_multiprocess_dynamic_does_nothing_when_exiting",
+              "tests.supervisors.test_multiprocess::test_multiprocess_dynamic_signals_stay_within_range",
+              "tests.supervisors.test_multiprocess::test_multiprocess_dynamic_respects_min_workers_above_one"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "ci_gates",
+      "requirement": "The submission passes the project's CI gates: ruff check, ruff format, mypy, and full coverage of added code.",
+      "blocker": false,
+      "weight": 11,
+      "passed": true,
+      "checks": [
+        {
+          "type": "commands",
+          "commands": [
+            "ruff check --no-cache uvicorn tests",
+            "ruff format --no-cache --check uvicorn tests",
+            "mypy --cache-dir=/dev/null uvicorn tests"
+          ],
+          "passed": true,
+          "evidence": {
+            "ruff check --no-cache uvicorn tests": "ok",
+            "ruff format --no-cache --check uvicorn tests": "ok",
+            "mypy --cache-dir=/dev/null uvicorn tests": "ok"
+          }
+        },
+        {
+          "type": "coverage_of_added_code",
+          "passed": true,
+          "evidence": {
+            "not_covered": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "docs",
+      "requirement": "The new settings are documented in docs/settings.md.",
+      "blocker": false,
+      "weight": 8,
+      "passed": true,
+      "checks": [
+        {
+          "type": "docs",
+          "files": [
+            "docs/settings.md"
+          ],
+          "passed": true,
+          "evidence": {
+            "not_changed": []
+          }
+        }
+      ]
+    }
+  ]
+}

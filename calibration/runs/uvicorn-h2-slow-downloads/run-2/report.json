@@ -1,0 +1,197 @@
+{
+  "task": "uvicorn-h2-slow-downloads",
+  "success": false,
+  "score": 0,
+  "failed_blockers": [
+    "app_waits_for_slow_client",
+    "waiting_app_is_released",
+    "keep_alive_and_shutdown",
+    "own_tests"
+  ],
+  "flaky_tests": [],
+  "criteria": [
+    {
+      "id": "app_waits_for_slow_client",
+      "requirement": "While more than 64 KiB of a stream's response waits for flow-control credit, the app's send() waits; every byte still arrives in order, and fast clients aren't slowed down. Instruction: What we want, 1 and 6.",
+      "blocker": true,
+      "weight": 22,
+      "passed": false,
+      "checks": [
+        {
+          "type": "hidden_tests",
+          "tests": [
+            "test_client_that_never_reads_holds_back_the_app",
+            "test_slow_reader_gets_the_whole_body_in_order_and_the_app_never_runs_far_ahead",
+            "test_fast_reader_is_not_slowed_down"
+          ],
+          "passed": false,
+          "evidence": {
+            "passed": 1,
+            "expected": 3,
+            "problems": {
+              "test_client_that_never_reads_holds_back_the_app": "AssertionError: the app was allowed to send 16777216 bytes, the client only took 65535",
+              "test_slow_reader_gets_the_whole_body_in_order_and_the_app_never_runs_far_ahead": "AssertionError: the app ran 16711681 bytes ahead of the client"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "only_that_stream_waits",
+      "requirement": "Other streams on the same connection carry on while one stream waits for credit. Instruction: What we want, 2.",
+      "blocker": true,
+      "weight": 12,
+      "passed": true,
+      "checks": [
+        {
+          "type": "hidden_tests",
+          "tests": [
+            "test_other_streams_on_the_same_connection_carry_on"
+          ],
+          "passed": true,
+          "evidence": {
+            "passed": 1,
+            "expected": 1,
+            "problems": {}
+          }
+        }
+      ]
+    },
+    {
+      "id": "waiting_app_is_released",
+      "requirement": "An app waiting for credit is released at once when the client resets the stream or the connection is lost; resetting one stream doesn't close the connection. Instruction: What we want, 3.",
+      "blocker": true,
+      "weight": 12,
+      "passed": false,
+      "checks": [
+        {
+          "type": "hidden_tests",
+          "tests": [
+            "test_cancelled_download_releases_the_app",
+            "test_closed_connection_releases_the_app"
+          ],
+          "passed": false,
+          "evidence": {
+            "passed": 1,
+            "expected": 2,
+            "problems": {
+              "test_cancelled_download_releases_the_app": "AssertionError: assert '/big' not in {'/big': 11576.47689445}"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "keep_alive_and_shutdown",
+      "requirement": "A client that goes silent while apps wait for its credit is closed after --timeout-keep-alive and the apps are released; a client that keeps granting credit, or that waits for a busy app, is never closed; shutdown isn't held up by a silent client and still lets a reading client finish. Instruction: What we want, 4 and 5.",
+      "blocker": true,
+      "weight": 18,
+      "passed": false,
+      "checks": [
+        {
+          "type": "hidden_tests",
+          "tests": [
+            "test_silent_client_is_disconnected_after_keep_alive",
+            "test_client_that_keeps_reading_slowly_is_not_disconnected",
+            "test_client_waiting_for_a_busy_app_is_not_disconnected",
+            "test_shutdown_is_not_held_up_by_a_silent_client",
+            "test_shutdown_still_lets_a_reading_client_finish"
+          ],
+          "passed": false,
+          "evidence": {
+            "passed": 4,
+            "expected": 5,
+            "problems": {
+              "test_client_that_keeps_reading_slowly_is_not_disconnected": "AssertionError: assert (16777216 - 524280) <= 655360"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "compatibility",
+      "requirement": "The test suite of the base commit passes with the submitted package: HTTP/1.1, WebSockets and the rest of HTTP/2 behave as before. Instruction: What we want, 6, and What must not change.",
+      "blocker": true,
+      "weight": 8,
+      "passed": true,
+      "checks": [
+        {
+          "type": "existing_tests",
+          "passed": true,
+          "evidence": {
+            "tests": 1460,
+            "problems": {}
+          }
+        }
+      ]
+    },
+    {
+      "id": "own_tests",
+      "requirement": "The submission adds regression tests to tests/ that pass with the change and fail without it.",
+      "blocker": true,
+      "weight": 9,
+      "passed": false,
+      "checks": [
+        {
+          "type": "own_tests",
+          "passed": false,
+          "evidence": {
+            "problems_with_change": {},
+            "fail_without_change": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "ci_gates",
+      "requirement": "The submission passes the project's CI gates: ruff check, ruff format, mypy, and full coverage of added code.",
+      "blocker": false,
+      "weight": 11,
+      "passed": true,
+      "checks": [
+        {
+          "type": "commands",
+          "commands": [
+            "ruff check --no-cache uvicorn tests",
+            "ruff format --no-cache --check uvicorn tests",
+            "mypy --cache-dir=/dev/null uvicorn tests"
+          ],
+          "passed": true,
+          "evidence": {
+            "ruff check --no-cache uvicorn tests": "ok",
+            "ruff format --no-cache --check uvicorn tests": "ok",
+            "mypy --cache-dir=/dev/null uvicorn tests": "ok"
+          }
+        },
+        {
+          "type": "coverage_of_added_code",
+          "passed": true,
+          "evidence": {
+            "not_covered": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "docs",
+      "requirement": "The new behaviour is documented in docs/concepts/http2.md.",
+      "blocker": false,
+      "weight": 8,
+      "passed": false,
+      "checks": [
+        {
+          "type": "docs",
+          "files": [
+            "docs/concepts/http2.md"
+          ],
+          "passed": false,
+          "evidence": {
+            "not_changed": [
+              "docs/concepts/http2.md"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

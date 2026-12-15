@@ -221,3 +221,12 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# This assessment
+# Dhruv's working clone of uvicorn; the tasks fetch the pinned commit themselves.
+/uvicorn/
+# Raw AI transcripts contain session and account metadata; summarize.py writes sanitized logs.
+calibration/runs/**/transcript.jsonl
+calibration/runs/**/stderr.log
+# Working notes for the submitter, not part of the submission.
+/PROGRESS.md
