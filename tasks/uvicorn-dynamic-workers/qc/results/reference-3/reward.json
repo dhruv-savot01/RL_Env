@@ -1,0 +1,11 @@
+{
+  "reward": 1,
+  "score": 1.0,
+  "scaling_up": 1,
+  "scaling_down": 1,
+  "range_and_signals": 1,
+  "unchanged": 1,
+  "own_tests": 1,
+  "ci_gates": 1,
+  "docs": 1
+}

@@ -1,0 +1,12 @@
+[
+  "test_starts_with_min_workers",
+  "test_adds_workers_under_load_up_to_max",
+  "test_short_burst_adds_no_worker",
+  "test_removes_workers_when_quiet",
+  "test_signals_stay_within_min_and_max",
+  "test_crashed_worker_is_replaced",
+  "test_without_dynamic_the_number_stays_fixed",
+  "test_dynamic_needs_a_valid_range[args0]",
+  "test_dynamic_needs_a_valid_range[args1]",
+  "test_dynamic_needs_a_valid_range[args2]"
+]

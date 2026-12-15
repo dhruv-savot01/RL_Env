@@ -1,0 +1,8 @@
+FAIL  25 blocker scaling_up
+FAIL  20 blocker scaling_down
+FAIL  15 blocker range_and_signals
+FAIL  10 blocker unchanged
+FAIL  11 blocker own_tests
+PASS  11         ci_gates
+FAIL   8         docs
+score 0/100, reward 0

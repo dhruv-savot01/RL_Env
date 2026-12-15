@@ -1,0 +1,40 @@
+version = "1.0"
+
+# The verifier gets the final working tree and nothing else from the agent's
+# container. It computes the patch itself and applies it to a pristine base.
+artifacts = [
+    { source = "/app/uvicorn", exclude = [".git", "__pycache__", ".mypy_cache", ".ruff_cache", ".pytest_cache", ".coverage*"] },
+]
+
+[metadata]
+author_name = "Dhruv Savot"
+difficulty_explanation = "The supervisor has no idea how busy its workers are, so the agent has to get the number of running requests out of separate processes, then add and stop workers with the right waiting times, without blocking the supervisor while a stopped worker finishes its requests, and keep the manual signals, crash recovery and the rest of the CLI consistent."
+category = "software-engineering"
+tags = ["python", "multiprocessing", "signals", "autoscaling", "cli"]
+repository = "https://github.com/Kludex/uvicorn"
+base_commit = "e6a0beeff64f1ebb94f68d98069b1e8d37045827"
+repository_license = "BSD-3-Clause"
+
+[environment]
+build_timeout_sec = 900.0
+cpus = 2
+memory_mb = 4096
+storage_mb = 10240
+
+# Only model APIs. There is nothing to look up or install.
+[agent]
+timeout_sec = 3600.0
+network_mode = "allowlist"
+allowed_hosts = ["api.anthropic.com", "api.openai.com", "generativelanguage.googleapis.com", "api.x.ai"]
+
+[verifier]
+timeout_sec = 1800.0
+environment_mode = "separate"
+network_mode = "no-network"
+
+# Built from tests/Dockerfile.
+[verifier.environment]
+build_timeout_sec = 900.0
+cpus = 2
+memory_mb = 4096
+storage_mb = 10240

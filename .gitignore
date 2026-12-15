@@ -222,8 +222,11 @@ __marimo__/
 # Streamlit
 .streamlit/secrets.toml
 
-# Raw solver transcripts contain session metadata
+# This assessment
+# Dhruv's working clone of uvicorn; the tasks fetch the pinned commit themselves.
+/uvicorn/
+# Raw AI transcripts contain session and account metadata; summarize.py writes sanitized logs.
 calibration/runs/**/transcript.jsonl
 calibration/runs/**/stderr.log
-# The log of the proxy is evidence for the isolation
-!calibration/runs/**/network.log
+# Working notes for the submitter, not part of the submission.
+/PROGRESS.md

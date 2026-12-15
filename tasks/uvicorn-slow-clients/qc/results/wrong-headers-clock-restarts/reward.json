@@ -1,0 +1,11 @@
+{
+  "reward": 0,
+  "score": 0.0,
+  "headers": 0,
+  "body": 1,
+  "clock_only_while_waiting": 1,
+  "unchanged": 1,
+  "own_tests": 1,
+  "ci_gates": 1,
+  "docs": 1
+}

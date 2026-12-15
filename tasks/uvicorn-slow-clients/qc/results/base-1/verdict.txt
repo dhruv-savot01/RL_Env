@@ -1,0 +1,8 @@
+FAIL  20 blocker headers
+FAIL  20 blocker body
+FAIL  20 blocker clock_only_while_waiting
+FAIL  10 blocker unchanged
+FAIL  11 blocker own_tests
+PASS  11         ci_gates
+FAIL   8         docs
+score 0/100, reward 0

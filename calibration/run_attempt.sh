@@ -74,9 +74,9 @@ cat >"$out/meta.json" <<EOF
 EOF
 
 mkdir "$sockets/workspace"
-engine cp "$container:/app/svcs" "$sockets/workspace/"
-rm -rf "$sockets/workspace/svcs/.git"
+engine cp "$container:/app/uvicorn" "$sockets/workspace/"
+rm -rf "$sockets/workspace/uvicorn/.git"
 
 engine run --rm --network none \
-    -v "$sockets/workspace/svcs:/app/svcs:ro" -v "$out:/logs/verifier" \
+    -v "$sockets/workspace/uvicorn:/app/uvicorn:ro" -v "$out:/logs/verifier" \
     "$task-verifier" bash /tests/test.sh | tee "$out/verdict.txt"

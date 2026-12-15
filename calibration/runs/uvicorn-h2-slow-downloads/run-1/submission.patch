@@ -1,0 +1,357 @@
+diff --git a/docs/concepts/http2.md b/docs/concepts/http2.md
+index b518d15..e9faeb3 100644
+--- a/docs/concepts/http2.md
++++ b/docs/concepts/http2.md
+@@ -267,10 +267,17 @@ to send more than one trailer message; Uvicorn combines their headers and comple
+ uvicorn main:app --http zttp --http2 --timeout-keep-alive 5 --timeout-graceful-shutdown 30
+ ```
+ 
+-HTTP/2 lets the client limit how much response data it accepts. When your app finishes a response
++HTTP/2 lets the client limit how much response data it accepts. When your app sends a response
+ faster than the client accepts it, Uvicorn keeps the rest queued and sends it as the client grants more
+ credit with `WINDOW_UPDATE` frames.
+ 
++While more than 64 KiB of a stream's response is queued, your app's next `send()` on that stream waits
++until the client has accepted enough to bring the queue back to 64 KiB or less, just like `send()` waits
++for a slow HTTP/1.1 client. Only that stream waits: other streams on the connection carry on as far as
++their own windows allow. If the client resets the stream or the connection is lost, the waiting `send()`
++returns at once, as it does for any disconnected client. A response your app has completely sent stays
++queued until the client accepts it.
++
+ The connection stays open until the queued bytes are sent:
+ 
+ - **Graceful shutdown** refuses new streams with `503` and closes the connection once the last response
+@@ -278,7 +285,10 @@ The connection stays open until the queued bytes are sent:
+ - **A client `GOAWAY`** is handled the same way.
+ - **`--timeout-keep-alive`** still applies. Once no request is in flight, it restarts on every frame the
+   client sends, so it closes a client that stops granting credit after it has been silent that long, and the
+-  rest of its response is dropped.
++  rest of its response is dropped. A request whose app waits for credit doesn't count as in flight, so
++  such a client is closed too, and the waiting apps are released as if the client had disconnected. This
++  also bounds how long a silent client can hold up a graceful shutdown. A client is never closed while
++  it waits for an app that is still working on its response.
+ 
+ !!! tip "Bound graceful shutdown with `--timeout-graceful-shutdown`"
+     A client that keeps granting credit slowly can hold a connection open for as long as its response takes.
+diff --git a/tests/protocols/test_http2.py b/tests/protocols/test_http2.py
+index 9e132f0..de71ea1 100644
+--- a/tests/protocols/test_http2.py
++++ b/tests/protocols/test_http2.py
+@@ -1089,6 +1089,192 @@ async def test_shutdown_closes_after_app_error_drops_response_waiting_for_window
+     assert protocol.transport.is_closing()
+ 
+ 
++class StreamingApp:
++    """Streams `chunks` 50 000 byte chunks, recording how many body sends returned."""
++
++    def __init__(self, chunks: int = 4) -> None:
++        self.chunks = chunks
++        self.sent = 0
++
++    async def __call__(self, scope: Scope, receive: ASGIReceiveCallable, send: ASGISendCallable) -> None:
++        await send({"type": "http.response.start", "status": 200, "headers": []})
++        for _ in range(self.chunks):
++            await send({"type": "http.response.body", "body": b"x" * 50_000, "more_body": True})
++            self.sent += 1
++        await send({"type": "http.response.body", "body": b"", "more_body": False})
++        self.sent += 1
++
++
++async def start_app(protocol: MockProtocol) -> asyncio.Task[None]:
++    task = asyncio.get_running_loop().create_task(protocol.loop.run_one())
++    await anyio.wait_all_tasks_blocked()
++    return task
++
++
++async def app_waiting_for_credit(**kwargs: Any) -> tuple[MockProtocol, StreamingApp, zttp.Stream, asyncio.Task[None]]:
++    """The client's 65 535 byte window takes the first chunk and part of the second;
++    84 465 bytes are queued after the third, so the fourth send waits."""
++    app = StreamingApp()
++    protocol = get_connected_protocol(app, **kwargs)
++    client = H2Client()
++    stream = client.request(b"GET", b"/")
++    protocol.data_received(client.data_to_send())
++    task = await start_app(protocol)
++    assert app.sent == 3
++    assert not task.done()
++    return protocol, app, stream, task
++
++
++async def test_send_waits_while_response_waits_for_window():
++    protocol, app, stream, task = await app_waiting_for_credit()
++
++    grant_window(protocol, stream.stream_id, increment=18_928)
++    await anyio.wait_all_tasks_blocked()
++    assert protocol.conn.stream(stream.stream_id).pending_bytes == HIGH_WATER_LIMIT + 1
++    assert app.sent == 3
++
++    grant_window(protocol, stream.stream_id, increment=1)
++    await anyio.wait_all_tasks_blocked()
++    assert app.sent == 4
++    assert not task.done()
++
++    grant_window(protocol, stream.stream_id, increment=200_000)
++    await task
++    assert app.sent == 5
++    assert sent_body(protocol.transport.buffer) == (200_000, True)
++
++
++async def test_only_the_stream_waiting_for_window_waits():
++    async def app(scope: HTTPScope, receive: ASGIReceiveCallable, send: ASGISendCallable) -> None:
++        if scope["path"] == "/small":
++            await Response("ok")(scope, receive, send)
++        else:
++            await streaming(scope, receive, send)
++
++    streaming = StreamingApp()
++    protocol = get_connected_protocol(app)
++    client = H2Client()
++    client.request(b"GET", b"/")
++    small = client.request(b"GET", b"/small")
++    protocol.data_received(client.data_to_send())
++    streaming_task = await start_app(protocol)
++    small_task = await start_app(protocol)
++    assert streaming.sent == 3
++    assert small_task.done()
++
++    # The connection window is used up; credit for it alone releases the small response.
++    protocol.data_received(frame(0x08, 0, 0, (100_000).to_bytes(4, "big")))
++    response = client.parse_responses(protocol.transport.buffer)[small.stream_id]
++    assert (response.body, response.ended) == (b"ok", True)
++    await anyio.wait_all_tasks_blocked()
++    assert streaming.sent == 3
++
++    protocol.connection_lost(None)
++    await streaming_task
++
++
++async def test_reset_releases_send_waiting_for_window():
++    protocol, app, stream, task = await app_waiting_for_credit()
++
++    protocol.data_received(frame(0x03, 0, stream.stream_id, (0x8).to_bytes(4, "big")))
++    await anyio.wait_all_tasks_blocked()
++    assert task.done()
++    assert app.sent == 5
++    assert not protocol.transport.is_closing()
++
++
++async def test_connection_lost_releases_send_waiting_for_window():
++    protocol, app, _, task = await app_waiting_for_credit()
++
++    protocol.connection_lost(None)
++    await task
++    assert app.sent == 5
++
++
++async def test_keep_alive_closes_silent_peer_while_app_waits_for_window():
++    protocol, app, stream, task = await app_waiting_for_credit(timeout_keep_alive=5)
++    armed = protocol.timeout_keep_alive_task
++    assert armed is not None
++
++    grant_window(protocol, stream.stream_id, increment=1_000)
++    assert protocol.timeout_keep_alive_task is not None
++    assert protocol.timeout_keep_alive_task is not armed
++    assert not protocol.transport.is_closing()
++
++    protocol.loop.run_later(with_delay=5)
++    assert protocol.transport.is_closing()
++    await task
++    assert app.sent == 5
++
++
++async def test_keep_alive_waits_for_app_still_working_beside_app_waiting_for_window():
++    release = asyncio.Event()
++
++    async def app(scope: HTTPScope, receive: ASGIReceiveCallable, send: ASGISendCallable) -> None:
++        if scope["path"] == "/slow":
++            await release.wait()
++            await Response("done")(scope, receive, send)
++        else:
++            await streaming(scope, receive, send)
++
++    streaming = StreamingApp()
++    protocol = get_connected_protocol(app, timeout_keep_alive=5)
++    client = H2Client()
++    client.request(b"GET", b"/")
++    slow = client.request(b"GET", b"/slow")
++    protocol.data_received(client.data_to_send())
++    streaming_task = await start_app(protocol)
++    slow_task = await start_app(protocol)
++    assert streaming.sent == 3
++    assert protocol.timeout_keep_alive_task is None
++
++    release.set()
++    await slow_task
++    assert client.parse_response(protocol.transport.buffer, stream_id=slow.stream_id).status == 200
++    assert protocol.timeout_keep_alive_task is not None
++
++    protocol.loop.run_later(with_delay=5)
++    assert protocol.transport.is_closing()
++    await streaming_task
++
++
++async def test_shutdown_closes_silent_peer_while_app_waits_for_window():
++    protocol, app, _, task = await app_waiting_for_credit(timeout_keep_alive=5)
++
++    protocol.shutdown()
++    assert not protocol.transport.is_closing()
++
++    protocol.loop.run_later(with_delay=5)
++    assert protocol.transport.is_closing()
++    await task
++    assert app.sent == 5
++
++
++async def test_shutdown_sends_whole_response_to_peer_that_keeps_reading():
++    protocol, app, stream, task = await app_waiting_for_credit(timeout_keep_alive=5)
++
++    protocol.shutdown()
++    grant_window(protocol, stream.stream_id, increment=200_000)
++    await task
++    assert app.sent == 5
++    assert sent_body(protocol.transport.buffer) == (200_000, True)
++    assert protocol.transport.is_closing()
++
++
++async def test_send_after_completed_response_waiting_for_window_raises():
++    async def app(scope: Scope, receive: ASGIReceiveCallable, send: ASGISendCallable) -> None:
++        await Response(b"x" * 200_000)(scope, receive, send)
++        with pytest.raises(RuntimeError, match="after response already completed"):
++            await send({"type": "http.response.body", "body": b"", "more_body": False})
++
++    protocol = get_connected_protocol(app)
++    client = H2Client()
++    client.request(b"GET", b"/")
++    protocol.data_received(client.data_to_send())
++    await protocol.loop.run_one()
++    assert protocol.conn.has_pending_send()
++
++
+ async def test_reset_followed_by_request_in_one_read_does_not_arm_keep_alive():
+     release = asyncio.Event()
+ 
+diff --git a/uvicorn/protocols/http/zttp_h2_impl.py b/uvicorn/protocols/http/zttp_h2_impl.py
+index 571831e..d64b546 100644
+--- a/uvicorn/protocols/http/zttp_h2_impl.py
++++ b/uvicorn/protocols/http/zttp_h2_impl.py
+@@ -117,10 +117,7 @@ class ZttpH2Protocol(asyncio.Protocol):
+             prefix = "%s:%d - " % self.client if self.client else ""
+             self.logger.log(TRACE_LOG_LEVEL, "%sHTTP/2 connection lost", prefix)
+ 
+-        for cycle in self.cycles.values():
+-            if not cycle.response_complete:
+-                cycle.disconnected = True
+-            cycle.message_event.set()
++        self.disconnect_cycles()
+         if self.flow is not None:
+             self.flow.resume_writing()
+         if exc is None:
+@@ -130,6 +127,13 @@ class ZttpH2Protocol(asyncio.Protocol):
+     def eof_received(self) -> None:
+         pass
+ 
++    def disconnect_cycles(self) -> None:
++        for cycle in self.cycles.values():
++            if not cycle.response_complete:
++                cycle.disconnected = True
++            cycle.message_event.set()
++            cycle.credit_event.set()
++
+     def _unset_keepalive_if_required(self) -> None:
+         if self.timeout_keep_alive_task is not None:
+             self.timeout_keep_alive_task.cancel()
+@@ -153,8 +157,15 @@ class ZttpH2Protocol(asyncio.Protocol):
+ 
+         self.flush()
+         # WINDOW_UPDATE may have drained the queue.
++        self.release_credit_waiters()
+         self.handle_idle()
+ 
++    def release_credit_waiters(self) -> None:
++        """Let apps send again once the client accepted enough of their queued response."""
++        for cycle in self.cycles.values():
++            if (cycle.stream.pending_bytes or 0) <= HIGH_WATER_LIMIT:
++                cycle.credit_event.set()
++
+     def flush(self) -> None:
+         """Write out bytes zttp queued outside a cycle's send path - the
+         connection preface and DATA released by a WINDOW_UPDATE credit."""
+@@ -255,6 +266,7 @@ class ZttpH2Protocol(asyncio.Protocol):
+             default_headers=self.server_state.default_headers,
+             message_event=asyncio.Event(),
+             on_response=self.on_response_complete,
++            on_waiting_for_credit=self.handle_idle,
+             resume_reading=self.resume_reading_if_idle,
+         )
+         self.cycles[event.stream_id] = cycle
+@@ -277,6 +289,7 @@ class ZttpH2Protocol(asyncio.Protocol):
+         if not cycle.response_complete:
+             cycle.disconnected = True
+             cycle.message_event.set()
++            cycle.credit_event.set()
+             # Wake the sends parked in `drain`; streams still open park again.
+             if self.flow.write_paused:
+                 self.flow.resume_writing()
+@@ -317,10 +330,12 @@ class ZttpH2Protocol(asyncio.Protocol):
+ 
+         Keep-alive also runs while response bytes wait for flow-control credit, during
+         shutdown too, so a peer that stops granting credit is closed once it has been
+-        silent that long.
++        silent that long. An app waiting for that credit does not count as in flight.
+         """
+         # With an eager task factory an app can finish mid-batch, before a later frame opens a stream or queues a reply.
+-        if self.handling_events or self.cycles or self.transport.is_closing():
++        if self.handling_events or self.transport.is_closing():
++            return
++        if any(cycle.credit_event.is_set() for cycle in self.cycles.values()):
+             return
+         if (self.shutdown_requested or self.draining) and not self.conn.has_pending_send():
+             self._close_connection()
+@@ -330,10 +345,11 @@ class ZttpH2Protocol(asyncio.Protocol):
+             )
+ 
+     def _close_connection(self) -> None:
+-        """Send GOAWAY and close the transport."""
++        """Send GOAWAY and close the transport, releasing the apps waiting for credit."""
+         self.conn.close()
+         self.flush()
+         self.transport.close()
++        self.disconnect_cycles()
+ 
+     def retire(self, within: float) -> None:
+         """
+@@ -398,6 +414,7 @@ class RequestResponseCycle:
+         default_headers: list[tuple[bytes, bytes]],
+         message_event: asyncio.Event,
+         on_response: Callable[[int], None],
++        on_waiting_for_credit: Callable[[], None],
+         resume_reading: Callable[[], None],
+     ) -> None:
+         self.scope = scope
+@@ -411,10 +428,14 @@ class RequestResponseCycle:
+         self.default_headers = default_headers
+         self.message_event = message_event
+         self.on_response = on_response
++        self.on_waiting_for_credit = on_waiting_for_credit
+         self.resume_reading = resume_reading
+ 
+         # Connection state
+         self.disconnected = False
++        # Cleared while `send` waits for the client to accept the queued response.
++        self.credit_event = asyncio.Event()
++        self.credit_event.set()
+ 
+         # Request state
+         self.body = bytearray()
+@@ -483,6 +504,11 @@ class RequestResponseCycle:
+ 
+     # ASGI interface
+     async def send(self, message: ASGISendEvent) -> None:
++        if not self.disconnected and not self.response_complete and (self.stream.pending_bytes or 0) > HIGH_WATER_LIMIT:
++            self.credit_event.clear()
++            self.on_waiting_for_credit()
++            await self.credit_event.wait()
++
+         while self.flow.write_paused and not self.disconnected:
+             await self.flow.drain()
+ 

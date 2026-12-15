@@ -1,0 +1,9 @@
+PASS  22 blocker app_waits_for_slow_client
+FAIL  12 blocker only_that_stream_waits
+PASS  12 blocker waiting_app_is_released
+FAIL  18 blocker keep_alive_and_shutdown
+PASS   8 blocker compatibility
+FAIL   9 blocker own_tests
+FAIL  11         ci_gates
+PASS   8         docs
+score 0/100, reward 0

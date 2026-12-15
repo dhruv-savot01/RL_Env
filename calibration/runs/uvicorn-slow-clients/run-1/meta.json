@@ -1,0 +1,11 @@
+{
+  "task": "uvicorn-slow-clients",
+  "run_id": "run-1",
+  "model": "claude-opus-5-5",
+  "effort": "medium",
+  "harness": "Claude Code 2.1.347",
+  "time_limit_sec": 3600,
+  "started": "2026-12-15T13:42:55Z",
+  "finished": "2026-12-15T13:54:31Z",
+  "exit_status": 1
+}

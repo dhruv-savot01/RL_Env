@@ -1,0 +1,190 @@
+{
+  "task": "uvicorn-dynamic-workers",
+  "success": false,
+  "score": 0,
+  "failed_blockers": [
+    "scaling_up",
+    "scaling_down",
+    "range_and_signals",
+    "unchanged",
+    "own_tests"
+  ],
+  "criteria": [
+    {
+      "id": "scaling_up",
+      "requirement": "With --dynamic, uvicorn starts with --min-workers workers and adds one after 3 busy seconds in a row (more running requests than workers), never beyond --max-workers; a shorter burst adds none. Instruction: What we want, 1 to 3.",
+      "blocker": true,
+      "weight": 25,
+      "passed": false,
+      "checks": [
+        {
+          "type": "hidden_tests",
+          "tests": [
+            "test_starts_with_min_workers",
+            "test_adds_workers_under_load_up_to_max",
+            "test_short_burst_adds_no_worker"
+          ],
+          "passed": false,
+          "evidence": {
+            "passed": 0,
+            "expected": 3,
+            "problems": {
+              "test_starts_with_min_workers": "AssertionError: uvicorn exited",
+              "test_adds_workers_under_load_up_to_max": "AssertionError: uvicorn exited",
+              "test_short_burst_adds_no_worker": "AssertionError: uvicorn exited"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "scaling_down",
+      "requirement": "After 10 quiet seconds in a row (fewer running requests than half the workers) one worker is stopped, not earlier, never below --min-workers, and the server keeps answering. Instruction: What we want, 4.",
+      "blocker": true,
+      "weight": 20,
+      "passed": false,
+      "checks": [
+        {
+          "type": "hidden_tests",
+          "tests": [
+            "test_removes_workers_when_quiet"
+          ],
+          "passed": false,
+          "evidence": {
+            "passed": 0,
+            "expected": 1,
+            "problems": {
+              "test_removes_workers_when_quiet": "AssertionError: uvicorn exited"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "range_and_signals",
+      "requirement": "SIGTTIN and SIGTTOU stay within --min-workers and --max-workers, and --dynamic without a valid range is refused. Instruction: What we want, 5, and Settings.",
+      "blocker": true,
+      "weight": 15,
+      "passed": false,
+      "checks": [
+        {
+          "type": "hidden_tests",
+          "tests": [
+            "test_signals_stay_within_min_and_max",
+            "test_dynamic_needs_a_valid_range[args0]",
+            "test_dynamic_needs_a_valid_range[args1]",
+            "test_dynamic_needs_a_valid_range[args2]"
+          ],
+          "passed": false,
+          "evidence": {
+            "passed": 3,
+            "expected": 4,
+            "problems": {
+              "test_signals_stay_within_min_and_max": "AssertionError: uvicorn exited"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "unchanged",
+      "requirement": "Crashed workers are still replaced, a fixed --workers count doesn't change under load, and the test suite of the base commit passes. Instruction: What we want, 6, and What must not change.",
+      "blocker": true,
+      "weight": 10,
+      "passed": false,
+      "checks": [
+        {
+          "type": "hidden_tests",
+          "tests": [
+            "test_crashed_worker_is_replaced",
+            "test_without_dynamic_the_number_stays_fixed"
+          ],
+          "passed": false,
+          "evidence": {
+            "passed": 1,
+            "expected": 2,
+            "problems": {
+              "test_crashed_worker_is_replaced": "AssertionError: uvicorn exited"
+            }
+          }
+        },
+        {
+          "type": "existing_tests",
+          "passed": true,
+          "evidence": {
+            "tests": 1460,
+            "problems": {}
+          }
+        }
+      ]
+    },
+    {
+      "id": "own_tests",
+      "requirement": "The submission adds regression tests to tests/ that pass with the change and fail without it.",
+      "blocker": true,
+      "weight": 11,
+      "passed": false,
+      "checks": [
+        {
+          "type": "own_tests",
+          "passed": false,
+          "evidence": {
+            "problems_with_change": {},
+            "fail_without_change": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "ci_gates",
+      "requirement": "The submission passes the project's CI gates: ruff check, ruff format, mypy, and full coverage of added code.",
+      "blocker": false,
+      "weight": 11,
+      "passed": true,
+      "checks": [
+        {
+          "type": "commands",
+          "commands": [
+            "ruff check --no-cache uvicorn tests",
+            "ruff format --no-cache --check uvicorn tests",
+            "mypy --cache-dir=/dev/null uvicorn tests"
+          ],
+          "passed": true,
+          "evidence": {
+            "ruff check --no-cache uvicorn tests": "ok",
+            "ruff format --no-cache --check uvicorn tests": "ok",
+            "mypy --cache-dir=/dev/null uvicorn tests": "ok"
+          }
+        },
+        {
+          "type": "coverage_of_added_code",
+          "passed": true,
+          "evidence": {
+            "not_covered": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "docs",
+      "requirement": "The new settings are documented in docs/settings.md.",
+      "blocker": false,
+      "weight": 8,
+      "passed": false,
+      "checks": [
+        {
+          "type": "docs",
+          "files": [
+            "docs/settings.md"
+          ],
+          "passed": false,
+          "evidence": {
+            "not_changed": [
+              "docs/settings.md"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

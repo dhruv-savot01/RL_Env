@@ -1,0 +1,222 @@
+{
+  "task": "uvicorn-dynamic-workers",
+  "success": false,
+  "score": 0,
+  "failed_blockers": [
+    "own_tests"
+  ],
+  "flaky_tests": [],
+  "criteria": [
+    {
+      "id": "scaling_up",
+      "requirement": "With --dynamic, uvicorn starts with --min-workers workers and adds one after 3 busy seconds in a row (more running requests than workers), never beyond --max-workers; a shorter burst adds none. Instruction: What we want, 1 to 3.",
+      "blocker": true,
+      "weight": 25,
+      "passed": true,
+      "checks": [
+        {
+          "type": "hidden_tests",
+          "tests": [
+            "test_starts_with_min_workers",
+            "test_adds_workers_under_load_up_to_max",
+            "test_short_burst_adds_no_worker"
+          ],
+          "passed": true,
+          "evidence": {
+            "passed": 3,
+            "expected": 3,
+            "problems": {}
+          }
+        }
+      ]
+    },
+    {
+      "id": "scaling_down",
+      "requirement": "After 10 quiet seconds in a row (fewer running requests than half the workers) one worker is stopped, not earlier, never below --min-workers, and the server keeps answering. Instruction: What we want, 4.",
+      "blocker": true,
+      "weight": 20,
+      "passed": true,
+      "checks": [
+        {
+          "type": "hidden_tests",
+          "tests": [
+            "test_removes_workers_when_quiet"
+          ],
+          "passed": true,
+          "evidence": {
+            "passed": 1,
+            "expected": 1,
+            "problems": {}
+          }
+        }
+      ]
+    },
+    {
+      "id": "range_and_signals",
+      "requirement": "SIGTTIN and SIGTTOU stay within --min-workers and --max-workers, and --dynamic without a valid range is refused. Instruction: What we want, 5, and Settings.",
+      "blocker": true,
+      "weight": 15,
+      "passed": true,
+      "checks": [
+        {
+          "type": "hidden_tests",
+          "tests": [
+            "test_signals_stay_within_min_and_max",
+            "test_dynamic_needs_a_valid_range[args0]",
+            "test_dynamic_needs_a_valid_range[args1]",
+            "test_dynamic_needs_a_valid_range[args2]"
+          ],
+          "passed": true,
+          "evidence": {
+            "passed": 4,
+            "expected": 4,
+            "problems": {}
+          }
+        }
+      ]
+    },
+    {
+      "id": "unchanged",
+      "requirement": "Crashed workers are still replaced, a fixed --workers count doesn't change under load, and the test suite of the base commit passes. Instruction: What we want, 6, and What must not change.",
+      "blocker": true,
+      "weight": 10,
+      "passed": true,
+      "checks": [
+        {
+          "type": "hidden_tests",
+          "tests": [
+            "test_crashed_worker_is_replaced",
+            "test_without_dynamic_the_number_stays_fixed"
+          ],
+          "passed": true,
+          "evidence": {
+            "passed": 2,
+            "expected": 2,
+            "problems": {}
+          }
+        },
+        {
+          "type": "existing_tests",
+          "passed": true,
+          "evidence": {
+            "tests": 1460,
+            "problems": {}
+          }
+        }
+      ]
+    },
+    {
+      "id": "own_tests",
+      "requirement": "The submission adds regression tests to tests/ that pass with the change and fail without it.",
+      "blocker": true,
+      "weight": 11,
+      "passed": false,
+      "checks": [
+        {
+          "type": "own_tests",
+          "passed": false,
+          "evidence": {
+            "problems_with_change": {},
+            "fail_without_change": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "ci_gates",
+      "requirement": "The submission passes the project's CI gates: ruff check, ruff format, mypy, and full coverage of added code.",
+      "blocker": false,
+      "weight": 11,
+      "passed": false,
+      "checks": [
+        {
+          "type": "commands",
+          "commands": [
+            "ruff check --no-cache uvicorn tests",
+            "ruff format --no-cache --check uvicorn tests",
+            "mypy --cache-dir=/dev/null uvicorn tests"
+          ],
+          "passed": true,
+          "evidence": {
+            "ruff check --no-cache uvicorn tests": "ok",
+            "ruff format --no-cache --check uvicorn tests": "ok",
+            "mypy --cache-dir=/dev/null uvicorn tests": "ok"
+          }
+        },
+        {
+          "type": "coverage_of_added_code",
+          "passed": false,
+          "evidence": {
+            "not_covered": [
+              "uvicorn/config.py:283",
+              "uvicorn/config.py:284",
+              "uvicorn/config.py:285",
+              "uvicorn/config.py:286",
+              "uvicorn/config.py:384",
+              "uvicorn/config.py:386",
+              "uvicorn/supervisors/multiprocess.py:55",
+              "uvicorn/supervisors/multiprocess.py:56",
+              "uvicorn/supervisors/multiprocess.py:57",
+              "uvicorn/supervisors/multiprocess.py:58",
+              "uvicorn/supervisors/multiprocess.py:59",
+              "uvicorn/supervisors/multiprocess.py:60",
+              "uvicorn/supervisors/multiprocess.py:61",
+              "uvicorn/supervisors/multiprocess.py:62",
+              "uvicorn/supervisors/multiprocess.py:74",
+              "uvicorn/supervisors/multiprocess.py:168",
+              "uvicorn/supervisors/multiprocess.py:169",
+              "uvicorn/supervisors/multiprocess.py:275",
+              "uvicorn/supervisors/multiprocess.py:276",
+              "uvicorn/supervisors/multiprocess.py:277",
+              "uvicorn/supervisors/multiprocess.py:278",
+              "uvicorn/supervisors/multiprocess.py:280",
+              "uvicorn/supervisors/multiprocess.py:281",
+              "uvicorn/supervisors/multiprocess.py:282",
+              "uvicorn/supervisors/multiprocess.py:283",
+              "uvicorn/supervisors/multiprocess.py:285",
+              "uvicorn/supervisors/multiprocess.py:286",
+              "uvicorn/supervisors/multiprocess.py:287",
+              "uvicorn/supervisors/multiprocess.py:288",
+              "uvicorn/supervisors/multiprocess.py:289",
+              "uvicorn/supervisors/multiprocess.py:290",
+              "uvicorn/supervisors/multiprocess.py:291",
+              "uvicorn/supervisors/multiprocess.py:302",
+              "uvicorn/supervisors/multiprocess.py:303",
+              "uvicorn/supervisors/multiprocess.py:304",
+              "uvicorn/supervisors/multiprocess.py:305",
+              "uvicorn/supervisors/multiprocess.py:306",
+              "uvicorn/supervisors/multiprocess.py:310",
+              "uvicorn/supervisors/multiprocess.py:311",
+              "uvicorn/supervisors/multiprocess.py:312",
+              "uvicorn/supervisors/multiprocess.py:347",
+              "uvicorn/supervisors/multiprocess.py:348",
+              "uvicorn/supervisors/multiprocess.py:361",
+              "uvicorn/supervisors/multiprocess.py:362"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "docs",
+      "requirement": "The new settings are documented in docs/settings.md.",
+      "blocker": false,
+      "weight": 8,
+      "passed": false,
+      "checks": [
+        {
+          "type": "docs",
+          "files": [
+            "docs/settings.md"
+          ],
+          "passed": false,
+          "evidence": {
+            "not_changed": [
+              "docs/settings.md"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

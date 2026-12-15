@@ -1,0 +1,257 @@
+{
+  "task": "uvicorn-slow-clients",
+  "success": false,
+  "score": 0,
+  "failed_blockers": [
+    "own_tests"
+  ],
+  "criteria": [
+    {
+      "id": "headers",
+      "requirement": "With --timeout-read, a client that doesn't finish a request's headers within the limit is closed, counted from the connection or the first byte of the request; sending the headers slowly doesn't extend it. All HTTP/1.1 engines. Instruction: What we want, 1 and 2.",
+      "blocker": true,
+      "weight": 20,
+      "passed": true,
+      "checks": [
+        {
+          "type": "hidden_tests",
+          "tests": [
+            "test_client_that_sends_nothing_is_closed[h11]",
+            "test_client_that_sends_nothing_is_closed[httptools]",
+            "test_client_that_sends_nothing_is_closed[zttp]",
+            "test_client_that_stops_in_the_headers_is_closed[h11]",
+            "test_client_that_stops_in_the_headers_is_closed[httptools]",
+            "test_client_that_stops_in_the_headers_is_closed[zttp]",
+            "test_headers_sent_a_byte_at_a_time_are_cut_off[h11]",
+            "test_headers_sent_a_byte_at_a_time_are_cut_off[httptools]",
+            "test_headers_sent_a_byte_at_a_time_are_cut_off[zttp]",
+            "test_second_request_with_unfinished_headers_is_closed[h11]",
+            "test_second_request_with_unfinished_headers_is_closed[httptools]",
+            "test_second_request_with_unfinished_headers_is_closed[zttp]"
+          ],
+          "passed": true,
+          "evidence": {
+            "passed": 12,
+            "expected": 12,
+            "problems": {}
+          }
+        }
+      ]
+    },
+    {
+      "id": "body",
+      "requirement": "While the app waits for more of the body, the next part has to arrive within the limit, and every part restarts the clock. When the time is up, the HTTP/1.1 connection is closed or only the HTTP/2 stream is reset, and the app gets http.disconnect. Instruction: What we want, 3 and 4.",
+      "blocker": true,
+      "weight": 20,
+      "passed": true,
+      "checks": [
+        {
+          "type": "hidden_tests",
+          "tests": [
+            "test_client_that_stops_in_the_body_is_closed_and_the_app_is_told[h11]",
+            "test_client_that_stops_in_the_body_is_closed_and_the_app_is_told[httptools]",
+            "test_client_that_stops_in_the_body_is_closed_and_the_app_is_told[zttp]",
+            "test_slow_but_steady_upload_is_not_cut_off[h11]",
+            "test_slow_but_steady_upload_is_not_cut_off[httptools]",
+            "test_slow_but_steady_upload_is_not_cut_off[zttp]",
+            "test_http2_stream_that_stops_in_the_body_is_reset_and_the_connection_survives",
+            "test_http2_slow_but_steady_upload_is_not_reset"
+          ],
+          "passed": true,
+          "evidence": {
+            "passed": 8,
+            "expected": 8,
+            "problems": {}
+          }
+        }
+      ]
+    },
+    {
+      "id": "clock_only_while_waiting",
+      "requirement": "The clock doesn't run while the app is busy, while a client waits for 100 Continue, or once the client owes nothing (an app waiting for http.disconnect). Instruction: What we want, 3.",
+      "blocker": true,
+      "weight": 20,
+      "passed": true,
+      "checks": [
+        {
+          "type": "hidden_tests",
+          "tests": [
+            "test_clock_stands_still_while_the_app_is_busy[h11]",
+            "test_clock_stands_still_while_the_app_is_busy[httptools]",
+            "test_clock_stands_still_while_the_app_is_busy[zttp]",
+            "test_client_waiting_for_100_continue_is_not_closed[h11]",
+            "test_client_waiting_for_100_continue_is_not_closed[httptools]",
+            "test_client_waiting_for_100_continue_is_not_closed[zttp]",
+            "test_app_waiting_for_the_client_to_leave_is_not_cut_off[h11]",
+            "test_app_waiting_for_the_client_to_leave_is_not_cut_off[httptools]",
+            "test_app_waiting_for_the_client_to_leave_is_not_cut_off[zttp]",
+            "test_http2_upload_held_back_by_a_busy_app_is_not_reset",
+            "test_http2_app_waiting_for_the_client_to_leave_is_not_cut_off"
+          ],
+          "passed": true,
+          "evidence": {
+            "passed": 11,
+            "expected": 11,
+            "problems": {}
+          }
+        }
+      ]
+    },
+    {
+      "id": "unchanged",
+      "requirement": "Idle connections between requests are left to --timeout-keep-alive, WebSockets aren't affected, the setting is off by default, and the test suite of the base commit passes. Instruction: What must not change.",
+      "blocker": true,
+      "weight": 10,
+      "passed": true,
+      "checks": [
+        {
+          "type": "hidden_tests",
+          "tests": [
+            "test_idle_keep_alive_connection_is_left_to_keep_alive[h11]",
+            "test_idle_keep_alive_connection_is_left_to_keep_alive[httptools]",
+            "test_idle_keep_alive_connection_is_left_to_keep_alive[zttp]",
+            "test_websocket_is_not_affected[h11]",
+            "test_websocket_is_not_affected[httptools]",
+            "test_websocket_is_not_affected[zttp]",
+            "test_disabled_by_default[h11]",
+            "test_disabled_by_default[httptools]",
+            "test_disabled_by_default[zttp]"
+          ],
+          "passed": true,
+          "evidence": {
+            "passed": 9,
+            "expected": 9,
+            "problems": {}
+          }
+        },
+        {
+          "type": "existing_tests",
+          "passed": true,
+          "evidence": {
+            "tests": 1460,
+            "problems": {}
+          }
+        }
+      ]
+    },
+    {
+      "id": "own_tests",
+      "requirement": "The submission adds regression tests to tests/ that pass with the change and fail without it.",
+      "blocker": true,
+      "weight": 11,
+      "passed": false,
+      "checks": [
+        {
+          "type": "own_tests",
+          "passed": false,
+          "evidence": {
+            "problems_with_change": {},
+            "fail_without_change": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "ci_gates",
+      "requirement": "The submission passes the project's CI gates: ruff check, ruff format, mypy, and full coverage of added code.",
+      "blocker": false,
+      "weight": 11,
+      "passed": false,
+      "checks": [
+        {
+          "type": "commands",
+          "commands": [
+            "ruff check --no-cache uvicorn tests",
+            "ruff format --no-cache --check uvicorn tests",
+            "mypy --cache-dir=/dev/null uvicorn tests"
+          ],
+          "passed": true,
+          "evidence": {
+            "ruff check --no-cache uvicorn tests": "ok",
+            "ruff format --no-cache --check uvicorn tests": "ok",
+            "mypy --cache-dir=/dev/null uvicorn tests": "ok"
+          }
+        },
+        {
+          "type": "coverage_of_added_code",
+          "passed": false,
+          "evidence": {
+            "not_covered": [
+              "uvicorn/protocols/http/h11_impl.py:386",
+              "uvicorn/protocols/http/h11_impl.py:390",
+              "uvicorn/protocols/http/h11_impl.py:391",
+              "uvicorn/protocols/http/h11_impl.py:395",
+              "uvicorn/protocols/http/h11_impl.py:396",
+              "uvicorn/protocols/http/h11_impl.py:397",
+              "uvicorn/protocols/http/h11_impl.py:404",
+              "uvicorn/protocols/http/h11_impl.py:405",
+              "uvicorn/protocols/http/h11_impl.py:406",
+              "uvicorn/protocols/http/h11_impl.py:407",
+              "uvicorn/protocols/http/h11_impl.py:408",
+              "uvicorn/protocols/http/h11_impl.py:409",
+              "uvicorn/protocols/http/h11_impl.py:410",
+              "uvicorn/protocols/http/h11_impl.py:596",
+              "uvicorn/protocols/http/httptools_impl.py:396",
+              "uvicorn/protocols/http/httptools_impl.py:400",
+              "uvicorn/protocols/http/httptools_impl.py:401",
+              "uvicorn/protocols/http/httptools_impl.py:405",
+              "uvicorn/protocols/http/httptools_impl.py:406",
+              "uvicorn/protocols/http/httptools_impl.py:407",
+              "uvicorn/protocols/http/httptools_impl.py:414",
+              "uvicorn/protocols/http/httptools_impl.py:415",
+              "uvicorn/protocols/http/httptools_impl.py:416",
+              "uvicorn/protocols/http/httptools_impl.py:417",
+              "uvicorn/protocols/http/httptools_impl.py:418",
+              "uvicorn/protocols/http/httptools_impl.py:419",
+              "uvicorn/protocols/http/httptools_impl.py:420",
+              "uvicorn/protocols/http/httptools_impl.py:634",
+              "uvicorn/protocols/http/zttp_h2_impl.py:384",
+              "uvicorn/protocols/http/zttp_h2_impl.py:385",
+              "uvicorn/protocols/http/zttp_h2_impl.py:386",
+              "uvicorn/protocols/http/zttp_h2_impl.py:393",
+              "uvicorn/protocols/http/zttp_h2_impl.py:394",
+              "uvicorn/protocols/http/zttp_h2_impl.py:395",
+              "uvicorn/protocols/http/zttp_h2_impl.py:396",
+              "uvicorn/protocols/http/zttp_h2_impl.py:627",
+              "uvicorn/protocols/http/zttp_impl.py:344",
+              "uvicorn/protocols/http/zttp_impl.py:348",
+              "uvicorn/protocols/http/zttp_impl.py:349",
+              "uvicorn/protocols/http/zttp_impl.py:353",
+              "uvicorn/protocols/http/zttp_impl.py:354",
+              "uvicorn/protocols/http/zttp_impl.py:355",
+              "uvicorn/protocols/http/zttp_impl.py:362",
+              "uvicorn/protocols/http/zttp_impl.py:363",
+              "uvicorn/protocols/http/zttp_impl.py:364",
+              "uvicorn/protocols/http/zttp_impl.py:365",
+              "uvicorn/protocols/http/zttp_impl.py:366",
+              "uvicorn/protocols/http/zttp_impl.py:367",
+              "uvicorn/protocols/http/zttp_impl.py:368",
+              "uvicorn/protocols/http/zttp_impl.py:602"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "docs",
+      "requirement": "The new setting is documented in docs/settings.md.",
+      "blocker": false,
+      "weight": 8,
+      "passed": false,
+      "checks": [
+        {
+          "type": "docs",
+          "files": [
+            "docs/settings.md"
+          ],
+          "passed": false,
+          "evidence": {
+            "not_changed": [
+              "docs/settings.md"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
