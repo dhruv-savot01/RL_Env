@@ -19,7 +19,7 @@ A correct fix has to tell an app that waits for the client apart from an app tha
 
 - Repository: <https://github.com/Kludex/uvicorn>, license BSD-3-Clause.
 - Base commit: `e6a0beeff64f1ebb94f68d98069b1e8d37045827` (12 Dec 2026), with `zttp` 0.0.34 from the project's `uv.lock`.
-- The problem was found and measured by us on the base commit. No issue or pull request with a solution exists for it:
+- The problem was measured on the base commit before the task was written. No issue or pull request with a solution exists for it:
   - PR #3230 (open, `--timeout-write`) names "HTTP/2 streams waiting for flow-control window" as not covered, a follow-up.
   - PR #2793 (open) is an older HTTP/2 implementation on another library (`h2`). It limits queued bytes per connection, which corresponds to the first wrong approach above.
   - PR #3163 (open) limits queued bytes for WebSockets over HTTP/2 only.

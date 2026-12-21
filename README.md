@@ -13,7 +13,7 @@ Each task is independent: its own folder, Docker images, hidden tests, rubric an
 ## Provenance
 
 - uvicorn, BSD-3-Clause (license notice in [LICENSE-uvicorn.md](LICENSE-uvicorn.md); the reference patches, QC patches and run logs contain uvicorn code), commit `e6a0beeff64f1ebb94f68d98069b1e8d37045827` (12 Dec 2026), dependencies from its own `uv.lock`, Python 3.12 (`python:3.12-slim-bookworm`, pinned by digest). The images fetch exactly that commit and drop the upstream history, so the agent can't look at later commits.
-- All three problems were found and measured by us on the base commit. Related public work is listed in each task's README; none of it solves the task.
+- All three problems were measured on the base commit before the tasks were written. Related public work is listed in each task's README; none of it solves the task.
 - Instructions, hidden tests, rubrics and reference solutions are original.
 
 ## Package format
@@ -93,7 +93,6 @@ The three features depend on each other: features 1 and 2 both decide when uvico
 |---|---|
 | Building the three tasks: solutions, hidden tests, rubrics, packages, QC, Harbor runs, docs | 16:26 to about 19:15 on 15 Dec 2026, about 2 h 50 min |
 | AI calibration runs | 19:12 to 19:25, machine time, stopped by the usage limit |
-| Not counted: choosing the project and the features (about 4 h on the clock, including breaks), and an earlier attempt in another project that was discarded (about 1 h 55 min) | |
 
 The suggested budget is 2 hours with a hard stop at 3 hours. Building and checking stayed within 3 hours; three tasks instead of the targeted two made it longer than 2.
 

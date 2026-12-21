@@ -4,7 +4,7 @@
 
 ## The task
 
-A client that stops in the middle of a request keeps its connection open forever: uvicorn's only timeout, `--timeout-keep-alive`, applies between requests. Half a request's headers, half of a body that the app waits for, or headers sent a byte at a time (slowloris) hold a connection, a `--limit-concurrency` slot and possibly an app task indefinitely. We measured this on the base commit for `h11`, `httptools` and `zttp`, and over HTTP/2 for a stalled upload.
+A client that stops in the middle of a request keeps its connection open forever: uvicorn's only timeout, `--timeout-keep-alive`, applies between requests. Half a request's headers, half of a body that the app waits for, or headers sent a byte at a time (slowloris) hold a connection, a `--limit-concurrency` slot and possibly an app task indefinitely. Measured on the base commit for `h11`, `httptools` and `zttp`, and over HTTP/2 for a stalled upload.
 
 The agent adds `--timeout-read`: the headers of a request must arrive within one deadline that more bytes don't extend, and while the app waits in `receive()`, each part of the body must arrive within the limit. HTTP/1.1 connections are closed; over HTTP/2 only the stalled stream is reset. See `instruction.md`.
 
@@ -13,7 +13,7 @@ The agent adds `--timeout-read`: the headers of a request must arrive within one
 | Easy approach | What breaks |
 |---|---|
 | Restart the clock on every byte | Headers sent a byte at a time are never cut off |
-| Run the clock while the request body is incomplete | Cuts off clients while the app is busy. Over HTTP/2 the client then has no flow-control credit and can't send (we measured: the upload stops after about 160 KB until the app reads), and HTTP/1.1 clients waiting for `100 Continue` look silent too |
+| Run the clock while the request body is incomplete | Cuts off clients while the app is busy. Over HTTP/2 the client then has no flow-control credit and can't send (measured: the upload stops after about 160 KB until the app reads), and HTTP/1.1 clients waiting for `100 Continue` look silent too |
 | Run the clock whenever the app waits in `receive()` | Cuts off apps that read the whole body and then wait for `http.disconnect` |
 | Only the HTTP/1.1 engines | HTTP/2 uploads stall forever |
 
